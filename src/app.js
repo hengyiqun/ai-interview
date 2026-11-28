@@ -1,6 +1,6 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
-import { END_INSTRUCTION, KICKOFF_MESSAGE, toSpeech } from './coach.js';
+import { END_INSTRUCTION, INTERVIEW_MODES, KICKOFF_MESSAGE, toSpeech } from './coach.js';
 import { createSessionStore } from './sessions.js';
 import { buildScoringMessages, parseScorecard } from './scorecard.js';
 import { createSentenceSplitter } from './sentences.js';
@@ -120,12 +120,17 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
     '/api/session',
     express.json(),
     streamed(async (req) => {
-      const { topics, level } = req.body ?? {};
+      const { topics, level, mode } = req.body ?? {};
       const cleanTopics = Array.isArray(topics)
         ? topics.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim())
         : [];
       if (cleanTopics.length === 0) throw new HttpError(400, 'Pick at least one topic.');
-      const session = sessions.create({ topics: cleanTopics, level: level === 'mid' ? 'mid' : 'junior' });
+      const cleanMode = Object.hasOwn(INTERVIEW_MODES, mode) ? mode : INTERVIEW_MODES.coaching;
+      const session = sessions.create({
+        topics: cleanTopics,
+        level: level === 'mid' ? 'mid' : 'junior',
+        mode: cleanMode,
+      });
       return async (emit) => {
         emit({ type: 'session', sessionId: session.id });
         return { coachText: await streamReply(session, KICKOFF_MESSAGE, emit) };

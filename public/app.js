@@ -10,6 +10,8 @@ const PRESET_TOPICS = [
 const $ = (id) => document.getElementById(id);
 const els = {
   setup: $('setup'), interview: $('interview'), chips: $('chips'),
+  history: $('history'), historyList: $('history-list'), clearHistory: $('clear-history'),
+  practiceTab: $('practice-tab'), historyTab: $('history-tab'),
   customForm: $('custom-form'), customInput: $('custom-input'),
   start: $('start'), setupStatus: $('setup-status'),
   avatar: $('avatar'), status: $('status'), mic: $('mic'), newBtn: $('new'),
@@ -21,13 +23,128 @@ const sendBtn = els.textForm.querySelector('button');
 const state = {
   selected: new Set(),
   level: 'junior',
+  mode: 'coaching',
   sessionId: null,
   lastClips: [],
   player: null,
   recorder: null,
   stream: null,
   ended: false,
+  transcript: [],
+  currentPractice: null,
 };
+
+const HISTORY_KEY = 'ai-interview-history';
+const MAX_HISTORY_ITEMS = 30;
+
+function readHistory() {
+  try {
+    const value = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeHistory(items) {
+  try {
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(items.slice(0, MAX_HISTORY_ITEMS)));
+  } catch {
+    // History is an enhancement; a blocked or full localStorage must not stop practice.
+  }
+}
+
+function modeLabel(mode) {
+  return { coaching: 'Coaching', realistic: 'Realistic', drill: 'Drill', exam: 'Exam' }[mode] || 'Coaching';
+}
+
+function formatDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Unknown date' : date.toLocaleString(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
+
+function renderHistory() {
+  const items = readHistory();
+  els.historyList.replaceChildren();
+  els.clearHistory.hidden = items.length === 0;
+  if (items.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'empty-history';
+    empty.textContent = 'No completed interviews yet. Your practice sessions will appear here.';
+    els.historyList.append(empty);
+    return;
+  }
+  items.forEach((item, index) => {
+    const card = document.createElement('article');
+    card.className = 'history-card';
+    const heading = document.createElement('div');
+    heading.className = 'history-card-heading';
+    const title = document.createElement('h2');
+    title.textContent = item.topics?.join(', ') || 'Interview practice';
+    const date = document.createElement('time');
+    date.dateTime = item.completedAt || '';
+    date.textContent = formatDate(item.completedAt);
+    heading.append(title, date);
+    const meta = document.createElement('p');
+    meta.className = 'history-meta';
+    meta.textContent = `${item.level === 'mid' ? 'Mid-level' : 'Junior'} · ${modeLabel(item.mode)} · ${item.transcript?.length || 0} exchanges`;
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'View feedback and transcript';
+    const content = document.createElement('div');
+    content.className = 'history-details';
+    const feedback = document.createElement('p');
+    feedback.className = 'history-feedback';
+    feedback.textContent = item.feedback || 'No final feedback was recorded.';
+    content.append(feedback);
+    (item.transcript || []).forEach((turn) => {
+      const line = document.createElement('p');
+      line.className = `history-turn ${turn.role}`;
+      const label = document.createElement('strong');
+      label.textContent = turn.role === 'user' ? 'You: ' : 'Coach: ';
+      line.append(label, document.createTextNode(turn.text));
+      content.append(line);
+    });
+    details.append(summary, content);
+    const deleteButton = document.createElement('button');
+    deleteButton.className = 'btn secondary history-delete';
+    deleteButton.type = 'button';
+    deleteButton.textContent = 'Delete';
+    deleteButton.addEventListener('click', () => {
+      const next = readHistory();
+      next.splice(index, 1);
+      writeHistory(next);
+      renderHistory();
+    });
+    card.append(heading, meta, details, deleteButton);
+    els.historyList.append(card);
+  });
+}
+
+function showTab(tab) {
+  const history = tab === 'history';
+  els.setup.hidden = history;
+  els.history.hidden = !history;
+  els.interview.hidden = true;
+  els.practiceTab.classList.toggle('active', !history);
+  els.historyTab.classList.toggle('active', history);
+  els.practiceTab.setAttribute('aria-selected', String(!history));
+  els.historyTab.setAttribute('aria-selected', String(history));
+  if (history) renderHistory();
+}
+
+els.practiceTab.addEventListener('click', () => showTab('practice'));
+els.historyTab.addEventListener('click', () => showTab('history'));
+els.clearHistory.addEventListener('click', () => {
+  if (confirm('Delete all saved interview history?')) {
+    writeHistory([]);
+    renderHistory();
+  }
+});
+renderHistory();
 
 // ---------- Setup ----------
 function addChip(topic, selected = false) {
@@ -68,8 +185,9 @@ els.customForm.addEventListener('submit', (e) => {
 
 document.querySelectorAll('.seg').forEach((seg) => {
   seg.addEventListener('click', () => {
-    state.level = seg.dataset.level;
-    document.querySelectorAll('.seg').forEach((s) => {
+    const group = seg.dataset.level ? 'level' : 'mode';
+    state[group] = seg.dataset[group];
+    document.querySelectorAll(`.seg[data-${group}]`).forEach((s) => {
       const on = s === seg;
       s.classList.toggle('active', on);
       s.setAttribute('aria-checked', String(on));
@@ -81,11 +199,16 @@ els.start.addEventListener('click', async () => {
   els.start.disabled = true;
   els.setupStatus.textContent = 'Starting your interview…';
   try {
-    const { player } = await streamCoach('/api/session', json({ topics: [...state.selected], level: state.level }), {
+    const body = json({ topics: [...state.selected], level: state.level, mode: state.mode });
+    const { player } = await streamCoach('/api/session', body, {
       onSession(id) {
         state.sessionId = id;
         state.ended = false;
         state.lastClips = [];
+        state.transcript = [];
+        state.currentPractice = {
+          topics: [...state.selected], level: state.level, mode: state.mode, startedAt: new Date().toISOString(),
+        };
         els.transcript.replaceChildren();
         els.setupStatus.textContent = '';
         showView('interview');
@@ -105,7 +228,10 @@ els.start.addEventListener('click', async () => {
 // ---------- Interview ----------
 function showView(name) {
   els.setup.hidden = name !== 'setup';
+  els.history.hidden = true;
   els.interview.hidden = name !== 'interview';
+  els.practiceTab.hidden = name === 'interview';
+  els.historyTab.hidden = name === 'interview';
 }
 
 function setStatus(text) {
@@ -304,6 +430,15 @@ els.end.addEventListener('click', async () => {
     });
     state.ended = true;
     releaseMic();
+    const practice = {
+      ...state.currentPractice,
+      completedAt: new Date().toISOString(),
+      feedback: final.coachText,
+      transcript: state.transcript,
+      scorecard: final.scorecard || null,
+      scorecardNote: final.scorecardNote || null,
+    };
+    writeHistory([practice, ...readHistory()]);
     try {
       renderScorecard(final.scorecard, final.scorecardNote);
     } catch (err) {
@@ -384,6 +519,8 @@ function resetToSetup() {
   state.sessionId = null;
   state.lastClips = [];
   state.ended = false;
+  state.transcript = [];
+  state.currentPractice = null;
   els.mic.hidden = false;
   els.newBtn.hidden = true;
   setStatus('Ready');
@@ -409,6 +546,7 @@ async function streamCoach(path, init, { onSession, bubbleExtra = '' } = {}) {
   state.player = player;
   const added = [];
   let coachBubble = null;
+  let userText = null;
   try {
     let res;
     try {
@@ -438,6 +576,7 @@ async function streamCoach(path, init, { onSession, bubbleExtra = '' } = {}) {
             onSession?.(event.sessionId);
             break;
           case 'user':
+            userText = event.text;
             added.push(addBubble('you', event.text));
             break;
           case 'text':
@@ -448,6 +587,10 @@ async function streamCoach(path, init, { onSession, bubbleExtra = '' } = {}) {
             player.add(event.data);
             break;
           case 'done':
+            // Record for history only once the turn has succeeded; a failed
+            // turn is rolled back on the server and never reaches here.
+            if (userText !== null) state.transcript.push({ role: 'user', text: userText });
+            if (bubbleExtra !== 'summary') state.transcript.push({ role: 'assistant', text: event.coachText });
             state.lastClips = player.clips;
             player.close();
             return { player, final: event };

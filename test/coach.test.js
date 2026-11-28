@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESET_TOPICS, buildSystemPrompt, END_INSTRUCTION, toSpeech } from '../src/coach.js';
+import { PRESET_TOPICS, buildSystemPrompt, END_INSTRUCTION, INTERVIEW_MODES, toSpeech } from '../src/coach.js';
 
 test('PRESET_TOPICS has the six spec topics', () => {
   assert.equal(PRESET_TOPICS.length, 6);
@@ -16,6 +16,16 @@ test('buildSystemPrompt includes topics and mid-level calibration', () => {
 
 test('buildSystemPrompt calibrates for junior', () => {
   assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior' }), /junior/);
+});
+
+test('buildSystemPrompt applies interview modes', () => {
+  assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior', mode: INTERVIEW_MODES.realistic }), /minimal/);
+  assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior', mode: INTERVIEW_MODES.exam }), /no feedback or hints/);
+  assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior', mode: INTERVIEW_MODES.drill }), /rapid, focused/);
+});
+
+test('buildSystemPrompt defaults to coaching mode', () => {
+  assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior' }), /After each answer/);
 });
 
 test('END_INSTRUCTION asks for feedback', () => {

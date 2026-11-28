@@ -13,6 +13,10 @@
   </header>
 
   <main>
+    <nav class="tabs" aria-label="Main navigation">
+      <button id="practice-tab" class="tab active" type="button" aria-selected="true">Practice</button>
+      <button id="history-tab" class="tab" type="button" aria-selected="false">History</button>
+    </nav>
     <section id="setup" class="setup">
       <h1>What do you want to practise?</h1>
       <p class="hint">Pick one or more topics. The coach rotates between them.</p>
@@ -26,8 +30,26 @@
         <button type="button" class="seg active" data-level="junior" role="radio" aria-checked="true">Junior</button>
         <button type="button" class="seg" data-level="mid" role="radio" aria-checked="false">Mid</button>
       </div>
+      <div class="mode" role="radiogroup" aria-label="Interview mode">
+        <span class="label">Mode</span>
+        <button type="button" class="seg active" data-mode="coaching" role="radio" aria-checked="true">Coaching</button>
+        <button type="button" class="seg" data-mode="realistic" role="radio" aria-checked="false">Realistic</button>
+        <button type="button" class="seg" data-mode="drill" role="radio" aria-checked="false">Drill</button>
+        <button type="button" class="seg" data-mode="exam" role="radio" aria-checked="false">Exam</button>
+      </div>
       <button id="start" class="btn primary large" disabled>Start interview</button>
       <p id="setup-status" class="status-line" aria-live="polite"></p>
+    </section>
+
+    <section id="history" class="history" hidden>
+      <div class="history-heading">
+        <div>
+          <h1>Practice history</h1>
+          <p class="hint">Review feedback and transcripts from completed interviews on this device.</p>
+        </div>
+        <button id="clear-history" class="btn danger" type="button" hidden>Clear history</button>
+      </div>
+      <div id="history-list" class="history-list" aria-live="polite"></div>
     </section>
 
     <section id="interview" class="interview" hidden>

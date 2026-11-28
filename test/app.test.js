@@ -85,6 +85,13 @@ test('session start streams sessionId, text, per-sentence audio, then done', asy
   assert.deepEqual(sent[1], { role: 'user', content: KICKOFF_MESSAGE });
 });
 
+test('session start applies the requested interview mode', async () => {
+  const evs = await events(await postJson('/api/session', { topics: ['System Design'], level: 'mid', mode: 'exam' }));
+  const sent = ai.chatCalls[0];
+  assert.match(sent[0].content, /Mode: exam/);
+  assert.equal(sessions.get(evs[0].sessionId).mode, 'exam');
+});
+
 test('session start with no topics is 400', async () => {
   const res = await postJson('/api/session', { topics: [], level: 'junior' });
   assert.equal(res.status, 400);

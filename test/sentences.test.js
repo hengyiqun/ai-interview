@@ -36,3 +36,19 @@ test('handles terminators split across deltas and closing quotes', () => {
 test('drops fragments with no letters or digits', () => {
   assert.deepEqual(run(['Hi. ... ', '- ']), ['Hi.']);
 });
+
+test('does not split after common abbreviations, initials or list numbers', () => {
+  assert.deepEqual(run(['Compare SQL vs. NoSQL, e.g. Postgres vs. Mongo. Mr. Smith agrees!']), [
+    'Compare SQL vs. NoSQL, e.g. Postgres vs. Mongo.',
+    'Mr. Smith agrees!',
+  ]);
+  assert.deepEqual(run(['Steps: 1. arrays 2. lists. Then J. R. R. Tolkien. Done.']), [
+    'Steps: 1. arrays 2. lists.',
+    'Then J. R. R. Tolkien.',
+    'Done.',
+  ]);
+});
+
+test('does not split when the next word starts lowercase', () => {
+  assert.deepEqual(run(['It runs in approx. linear time. Next.']), ['It runs in approx. linear time.', 'Next.']);
+});

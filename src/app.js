@@ -27,6 +27,9 @@ class HttpError extends Error {
 // starts and are returned as plain JSON with that status.
 export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutMs = 20000 }) {
   const app = express();
+  // Synthesis is faster than playback, so a few parallel TTS calls keep ahead
+  // of the speaker without bursting the API (and tripping rate limits).
+  const ttsLimit = createLimiter(3);
 
   // Stream the coach's reply to `userContent`: text deltas as they arrive and
   // one MP3 clip per completed sentence. TTS for each sentence starts as soon
@@ -38,10 +41,11 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
     let failed = false;
     let audioChain = Promise.resolve();
     const speakInOrder = (sentence) => {
-      const clip = Promise.resolve()
-        .then(() => ai.speak(toSpeech(sentence)))
+      const text = toSpeech(sentence);
+      const clip = ttsLimit(() => ai.speak(text))
+        .catch(() => ttsLimit(() => ai.speak(text)))
         .catch((err) => {
-          console.warn('TTS failed for a sentence, continuing:', err.message);
+          console.warn('TTS failed twice for a sentence, skipping it:', err.message);
           return null;
         });
       audioChain = audioChain
@@ -205,4 +209,27 @@ function withTimeout(promise, ms) {
     }, ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// Runs at most `max` tasks at once; the rest wait in FIFO order.
+function createLimiter(max) {
+  let active = 0;
+  const waiting = [];
+  const next = () => {
+    if (active >= max || waiting.length === 0) return;
+    active++;
+    const { task, resolve, reject } = waiting.shift();
+    Promise.resolve()
+      .then(task)
+      .then(resolve, reject)
+      .finally(() => {
+        active--;
+        next();
+      });
+  };
+  return (task) =>
+    new Promise((resolve, reject) => {
+      waiting.push({ task, resolve, reject });
+      next();
+    });
 }

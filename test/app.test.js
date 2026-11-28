@@ -190,9 +190,9 @@ test('first audio is sent before the LLM finishes', async () => {
   let releaseRest;
   const gate = new Promise((r) => (releaseRest = r));
   ai.chatStream = async function* () {
-    yield 'First sentence. ';
+    yield 'First sentence. Then';  // the splitter needs the next word to confirm a '.' boundary
     await gate;
-    yield 'Second sentence.';
+    yield ' the second.';
   };
   const res = await postJson('/api/text-turn', { sessionId: id, text: 'hi' });
   const reader = res.body.getReader();
@@ -274,4 +274,34 @@ test('a stalled scoring call times out and the summary still completes', async (
   } finally {
     await new Promise((r) => srv.close(r));
   }
+});
+
+test('TTS runs at most 3 sentences at once and keeps every clip', async () => {
+  const id = await startSession();
+  ai.reply = ['One. Two. Three. Four. Five. Six.'];
+  let inFlight = 0;
+  let peak = 0;
+  ai.speak = async (text) => {
+    peak = Math.max(peak, ++inFlight);
+    await new Promise((r) => setTimeout(r, 10));
+    inFlight--;
+    return `MP3:${text}`;
+  };
+  const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'hi' }));
+  assert.ok(peak <= 3, `peak concurrency was ${peak}`);
+  assert.deepEqual(ofType(evs, 'audio').map((e) => e.data), ['One.', 'Two.', 'Three.', 'Four.', 'Five.', 'Six.'].map((s) => `MP3:${s}`));
+});
+
+test('a failed TTS sentence is retried once before being skipped', async () => {
+  const id = await startSession();
+  ai.reply = ['One. Two.'];
+  const attempts = {};
+  ai.speak = async (text) => {
+    attempts[text] = (attempts[text] ?? 0) + 1;
+    if (text === 'Two.' && attempts[text] === 1) throw new Error('429 rate limited');
+    return `MP3:${text}`;
+  };
+  const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'hi' }));
+  assert.deepEqual(ofType(evs, 'audio').map((e) => e.data), ['MP3:One.', 'MP3:Two.']);
+  assert.equal(attempts['Two.'], 2);
 });

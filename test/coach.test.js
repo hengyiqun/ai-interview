@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESET_TOPICS, buildSystemPrompt, END_INSTRUCTION, INTERVIEW_MODES, toSpeech, ANSWER_LIMITS, nudgePhrase, parseAnswerSeconds, withAnswerTime } from '../src/coach.js';
+import { PRESET_TOPICS, buildSystemPrompt, END_INSTRUCTION, INTERVIEW_MODES, toSpeech, ANSWER_LIMITS, nudgePhrase, parseAnswerSeconds, withAnswerTime, stripNudge } from '../src/coach.js';
 
 test('PRESET_TOPICS has the six spec topics', () => {
   assert.equal(PRESET_TOPICS.length, 6);
@@ -72,4 +72,14 @@ test('buildSystemPrompt includes the pacing rule for the mode', () => {
   assert.match(drill, /Answer time/);
   assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior', mode: 'exam' }), /not comment on pacing during the interview/);
   assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior' }), /2 minutes/);
+});
+
+test('stripNudge removes the coach interruption picked up by the mic', () => {
+  assert.equal(
+    stripNudge("So I'd use a heap. Let's pause there, give me your conclusion in one sentence. Basically a heap.", 'coaching'),
+    "So I'd use a heap. Basically a heap.",
+  );
+  assert.equal(stripNudge('A heap. TIME’S UP one sentence quickly! Done.', 'drill'), 'A heap. Done.');
+  assert.equal(stripNudge('Lets pause there give me your conclusion in one sentence', 'exam'), '');
+  assert.equal(stripNudge('I would pause there and give a conclusion.', 'coaching'), 'I would pause there and give a conclusion.');
 });

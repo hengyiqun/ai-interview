@@ -381,32 +381,41 @@ const answerClock = (() => {
     render();
   }
 
+  let engaged = false; // a turn is being timed (running, or paused while the answer is in flight)
+
   return {
     get active() {
-      return !clockEl.hidden;
+      return engaged;
     },
     start() {
       this.reset();
+      engaged = true;
       clockEl.hidden = false;
       run();
     },
     // Stop counting and return whole seconds, e.g. when the answer is sent.
+    // The clock hides so a red "time's up" never lingers while the coach talks.
     pause() {
       if (timer) {
         banked = seconds();
         clearInterval(timer);
         timer = null;
       }
+      clockEl.hidden = true;
       return Math.floor(banked);
     },
     // Continue after a failed turn, from where it stopped.
     resume() {
-      if (!clockEl.hidden && !timer) run();
+      if (engaged && !timer) {
+        clockEl.hidden = false;
+        run();
+      }
     },
     reset() {
       clearInterval(timer);
       timer = null;
       banked = 0;
+      engaged = false;
       nudged = false;
       nudgeAudio?.pause();
       nudgeAudio = null;

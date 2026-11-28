@@ -47,6 +47,16 @@ export function nudgePhrase(mode) {
   return mode === INTERVIEW_MODES.drill ? "Time's up — one sentence, quickly." : DEFAULT_NUDGE;
 }
 
+// The time-up clip plays while the mic may be recording, and browser echo
+// cancellation doesn't reliably cover <audio> playback. Remove the coach's own
+// phrase from a transcript (case, apostrophes and punctuation tolerant).
+export function stripNudge(text, mode) {
+  const words = nudgePhrase(mode).toLowerCase().replace(/['’]/g, '').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const wordPattern = (w) => [...w].join("['’]?");
+  const phrase = new RegExp(`${words.map(wordPattern).join('[^\p{L}\p{N}]+')}[.!?,;:—–-]*`, 'giu');
+  return text.replace(phrase, ' ').replace(/\s{2,}/g, ' ').trim();
+}
+
 const MAX_ANSWER_SECONDS = 3600;
 
 export function parseAnswerSeconds(value) {

@@ -395,3 +395,18 @@ test('a failed turn with an answer time leaves history unchanged', async () => {
   assert.equal(evs.at(-1).type, 'error');
   assert.equal(sessions.get(id).messages.length, before);
 });
+
+test('voice transcript has the coach interruption stripped out', async () => {
+  const id = await startSession();
+  ai.transcribe = async () => "I'd use a heap. Let's pause there — give me your conclusion in one sentence. So, a heap.";
+  const evs = await events(await postAudio(id));
+  assert.deepEqual(evs[0], { type: 'user', text: "I'd use a heap. So, a heap." });
+  assert.equal(sessions.get(id).messages.at(-2).content, "I'd use a heap. So, a heap.");
+});
+
+test('a transcript that was only the interruption is 422', async () => {
+  const id = await startSession();
+  ai.transcribe = async () => "Let's pause there, give me your conclusion in one sentence.";
+  const res = await postAudio(id);
+  assert.equal(res.status, 422);
+});

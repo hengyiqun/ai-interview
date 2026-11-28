@@ -6,6 +6,7 @@ import {
   INTERVIEW_MODES,
   KICKOFF_MESSAGE,
   nudgePhrase,
+  stripNudge,
   parseAnswerSeconds,
   toSpeech,
   withAnswerTime,
@@ -173,7 +174,8 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
       } catch (err) {
         throw new HttpError(502, err.message);
       }
-      if (!userText?.trim()) throw new HttpError(422, EMPTY_TRANSCRIPT);
+      userText = stripNudge(userText ?? '', session.mode);
+      if (!userText) throw new HttpError(422, EMPTY_TRANSCRIPT);
       return turn(session, userText, parseAnswerSeconds(req.query.answerSeconds));
     }),
   );

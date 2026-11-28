@@ -7,6 +7,7 @@
   --accent: #4f5bd5;
   --accent-soft: #e9ebfb;
   --danger: #c2413b;
+  --warn: #a15c00;
   --you: #1c2030;
   --radius: 14px;
   color-scheme: light dark;
@@ -21,6 +22,7 @@
     --accent: #8b94f0;
     --accent-soft: #262a45;
     --danger: #e0716b;
+    --warn: #f0a640;
     --you: #2c3040;
   }
 }
@@ -125,3 +127,9 @@ input[type="text"] { flex: 1; font: inherit; padding: 8px 12px; border-radius: 1
 .sc-note { color: var(--muted); font-size: 14px; }
 .sc-focus { margin: 0; padding-left: 20px; }
 .sc-empty { margin: 0; color: var(--muted); }
+
+.answer-clock { display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--muted); }
+.answer-time { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .02em; color: var(--text); }
+.answer-hint { min-height: 1.4em; font-size: 14px; font-weight: 600; }
+.answer-clock.warn .answer-time, .answer-clock.warn .answer-hint { color: var(--warn); }
+.answer-clock.over .answer-time, .answer-clock.over .answer-hint { color: var(--danger); }

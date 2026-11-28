@@ -253,7 +253,12 @@ els.end.addEventListener('click', async () => {
     state.ended = true;
     releaseMic();
     addBubble('coach', data.coachText, 'summary');
-    renderScorecard(data.scorecard, data.scorecardNote);
+    try {
+      renderScorecard(data.scorecard, data.scorecardNote);
+    } catch (err) {
+      console.error(err);
+      renderScorecard(null, 'Scorecard unavailable this time.');
+    }
     els.mic.hidden = true;
     els.newBtn.hidden = false;
     await playReply(data.audio);

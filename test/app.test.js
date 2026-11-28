@@ -206,3 +206,22 @@ test('summary failure on end is 502 and history is rolled back', async () => {
   assert.equal(res.status, 502);
   assert.equal(sessions.get(id).messages.length, msgCount);
 });
+
+test('a stalled scoring call times out and the summary still returns', async () => {
+  const stalledAi = { ...ai, chat: async (messages) => (messages[0].content.includes('strict grader') ? new Promise(() => {}) : 'Coach reply') };
+  const store = createSessionStore();
+  const app = createApp({ ai: stalledAi, sessions: store, scoringTimeoutMs: 50 });
+  const srv = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    const post = (p, b) => fetch(url + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json());
+    const { sessionId } = await post('/api/session', { topics: ['Graphs'], level: 'junior' });
+    await post('/api/text-turn', { sessionId, text: 'answer' });
+    const body = await post('/api/end', { sessionId });
+    assert.equal(body.coachText, 'Coach reply');
+    assert.equal(body.scorecard, null);
+    assert.equal(body.scorecardNote, 'Scorecard unavailable this time.');
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});

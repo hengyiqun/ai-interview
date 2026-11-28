@@ -15,7 +15,7 @@ class HttpError extends Error {
   }
 }
 
-export function createApp({ ai, sessions = createSessionStore() }) {
+export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutMs = 20000 }) {
   const app = express();
 
   // Push the user message, get the coach reply, and synthesize speech.
@@ -116,7 +116,7 @@ export function createApp({ ai, sessions = createSessionStore() }) {
             },
           )
         : Promise.resolve(null);
-      const [reply, scorecard] = await Promise.all([summary, scoring]);
+      const [reply, scorecard] = await Promise.all([summary, withTimeout(scoring, scoringTimeoutMs)]);
       if (scoringMessages && !scorecard) console.warn('Scorecard unavailable: could not parse model reply.');
       const scorecardNote = scorecard
         ? null
@@ -129,4 +129,17 @@ export function createApp({ ai, sessions = createSessionStore() }) {
 
   app.use(express.static(PUBLIC_DIR));
   return app;
+}
+
+// Resolve to null if the promise hasn't settled in time, so a stalled
+// scoring call can never block the end of a session.
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      console.warn(`Scorecard timed out after ${ms}ms.`);
+      resolve(null);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }

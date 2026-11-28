@@ -103,9 +103,13 @@ function renderHistory() {
     (item.transcript || []).forEach((turn) => {
       const line = document.createElement('p');
       line.className = `history-turn ${turn.role}`;
+      const avatar = document.createElement('span');
+      avatar.className = `message-avatar ${turn.role === 'user' ? 'user' : 'coach'}`;
+      avatar.setAttribute('aria-hidden', 'true');
+      avatar.textContent = turn.role === 'user' ? 'Y' : 'A';
       const label = document.createElement('strong');
       label.textContent = turn.role === 'user' ? 'You: ' : 'Coach: ';
-      line.append(label, document.createTextNode(turn.text));
+      line.append(avatar, label, document.createTextNode(turn.text));
       content.append(line);
     });
     details.append(summary, content);
@@ -254,10 +258,14 @@ function setControls(enabled) {
 function addBubble(who, text, extra = '') {
   const div = document.createElement('div');
   div.className = `bubble ${who} ${extra}`.trim();
+  const avatar = document.createElement('span');
+  avatar.className = `message-avatar ${who === 'you' ? 'user' : 'coach'}`;
+  avatar.setAttribute('aria-hidden', 'true');
+  avatar.textContent = who === 'you' ? 'Y' : 'A';
   const label = document.createElement('span');
   label.className = 'who';
   label.textContent = who === 'coach' ? (extra === 'summary' ? 'Coach · Feedback' : 'Coach') : 'You';
-  div.append(label, document.createTextNode(text));
+  div.append(avatar, label, document.createTextNode(text));
   els.transcript.append(div);
   els.transcript.scrollTop = els.transcript.scrollHeight;
   return div;

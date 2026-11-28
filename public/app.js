@@ -22,7 +22,7 @@ const state = {
   selected: new Set(),
   level: 'junior',
   sessionId: null,
-  lastAudio: null,
+  lastClips: [],
   player: null,
   recorder: null,
   stream: null,
@@ -81,18 +81,24 @@ els.start.addEventListener('click', async () => {
   els.start.disabled = true;
   els.setupStatus.textContent = 'Starting your interview…';
   try {
-    const data = await api('/api/session', json({ topics: [...state.selected], level: state.level }));
-    state.sessionId = data.sessionId;
-    state.ended = false;
-    state.lastAudio = null;
-    els.transcript.replaceChildren();
-    els.setupStatus.textContent = '';
-    showView('interview');
-    addBubble('coach', data.coachText);
-    await playReply(data.audio);
+    const { player } = await streamCoach('/api/session', json({ topics: [...state.selected], level: state.level }), {
+      onSession(id) {
+        state.sessionId = id;
+        state.ended = false;
+        state.lastClips = [];
+        els.transcript.replaceChildren();
+        els.setupStatus.textContent = '';
+        showView('interview');
+        setControls(false);
+        setStatus('Thinking…');
+      },
+    });
+    await finishReply(player);
   } catch (err) {
+    // The greeting failed; start over from setup rather than strand the user
+    // in an interview with no question.
+    resetToSetup();
     els.setupStatus.textContent = err.message;
-    updateStart();
   }
 });
 
@@ -116,7 +122,7 @@ function setControls(enabled) {
   els.end.disabled = !live;
   els.textInput.disabled = !live;
   sendBtn.disabled = !live;
-  els.replay.disabled = !enabled || !state.lastAudio;
+  els.replay.disabled = !enabled || state.lastClips.length === 0;
 }
 
 function addBubble(who, text, extra = '') {
@@ -128,46 +134,92 @@ function addBubble(who, text, extra = '') {
   div.append(label, document.createTextNode(text));
   els.transcript.append(div);
   els.transcript.scrollTop = els.transcript.scrollHeight;
+  return div;
 }
 
-// Call for every new coach reply so Replay always matches the latest bubble.
-function playReply(audio) {
-  state.lastAudio = audio ?? null;
-  return play(state.lastAudio);
+function appendToBubble(bubble, text) {
+  bubble.lastChild.appendData(text);
+  els.transcript.scrollTop = els.transcript.scrollHeight;
 }
 
-function play(audio) {
-  if (!audio) {
-    idleStatus();
-    setControls(true);
-    return Promise.resolve();
+// Plays a reply's MP3 clips back to back as they arrive. `close()` marks the
+// reply complete; `done` resolves once the last clip has finished (or on stop).
+// A clip that fails to play (autoplay blocked, decode error) is skipped, so
+// the conversation falls back to the text bubble.
+function createReplyPlayer() {
+  const clips = [];
+  let next = 0;
+  let current = null;
+  let closed = false;
+  let stopped = false;
+  let resolveDone;
+  const done = new Promise((r) => (resolveDone = r));
+
+  function advance() {
+    if (stopped || current) return;
+    if (next < clips.length) {
+      const audio = new Audio('data:audio/mpeg;base64,' + clips[next++]);
+      current = audio;
+      els.avatar.classList.add('speaking');
+      setStatus('Speaking…');
+      const finished = () => {
+        if (current !== audio) return;
+        current = null;
+        advance();
+      };
+      audio.addEventListener('ended', finished);
+      audio.addEventListener('error', finished);
+      audio.play().catch(finished);
+    } else if (closed) {
+      els.avatar.classList.remove('speaking');
+      resolveDone();
+    }
   }
-  state.player?.pause();
-  setControls(false);
-  setStatus('Speaking…');
-  els.avatar.classList.add('speaking');
-  return new Promise((resolve) => {
-    const player = new Audio('data:audio/mpeg;base64,' + audio);
-    state.player = player;
-    let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
-      if (state.player === player) {
-        els.avatar.classList.remove('speaking');
-        idleStatus();
-        setControls(true);
-      }
-      resolve();
-    };
-    player.addEventListener('ended', done);
-    player.addEventListener('error', done);
-    // Autoplay blocked or decode failed: fall back to the text bubble.
-    player.play().catch(done);
-  });
+
+  return {
+    clips,
+    done,
+    add(clip) {
+      clips.push(clip);
+      advance();
+    },
+    close() {
+      closed = true;
+      advance();
+    },
+    stop() {
+      stopped = true;
+      current?.pause();
+      current = null;
+      els.avatar.classList.remove('speaking');
+      resolveDone();
+    },
+  };
 }
 
-els.replay.addEventListener('click', () => play(state.lastAudio));
+function stopPlayback() {
+  state.player?.stop();
+  state.player = null;
+}
+
+// Wait for a reply's audio to finish, then hand the turn back to the user.
+async function finishReply(player) {
+  await player.done;
+  if (state.player !== player) return; // superseded by Replay, a new reply or reset
+  state.player = null;
+  idleStatus();
+  setControls(true);
+}
+
+els.replay.addEventListener('click', () => {
+  stopPlayback();
+  setControls(false);
+  const player = createReplyPlayer();
+  state.player = player;
+  state.lastClips.forEach((c) => player.add(c));
+  player.close();
+  finishReply(player);
+});
 
 els.mic.addEventListener('click', async () => {
   if (state.recorder?.state === 'recording') {
@@ -205,13 +257,11 @@ els.mic.addEventListener('click', async () => {
     els.mic.classList.remove('recording');
     els.mic.setAttribute('aria-label', 'Tap to answer');
     const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-    sendTurn(() =>
-      api(`/api/turn?sessionId=${encodeURIComponent(state.sessionId)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': blob.type },
-        body: blob,
-      }),
-    );
+    sendTurn(`/api/turn?sessionId=${encodeURIComponent(state.sessionId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': blob.type },
+      body: blob,
+    });
   });
   state.recorder = recorder;
   recorder.start();
@@ -229,18 +279,18 @@ els.textForm.addEventListener('submit', (e) => {
   const text = els.textInput.value.trim();
   if (!text) return;
   els.textInput.value = '';
-  sendTurn(() => api('/api/text-turn', json({ sessionId: state.sessionId, text })));
+  sendTurn('/api/text-turn', json({ sessionId: state.sessionId, text }), { restoreText: text });
 });
 
-async function sendTurn(request) {
+async function sendTurn(path, init, { restoreText } = {}) {
   setControls(false);
   setStatus('Thinking…');
   try {
-    const data = await request();
-    addBubble('you', data.userText);
-    addBubble('coach', data.coachText);
-    await playReply(data.audio);
+    const { player } = await streamCoach(path, init);
+    await finishReply(player);
   } catch (err) {
+    // The server rolled the turn back; give a typed answer back to the user.
+    if (restoreText && !els.textInput.value) els.textInput.value = restoreText;
     handleError(err);
   }
 }
@@ -249,19 +299,20 @@ els.end.addEventListener('click', async () => {
   setControls(false);
   setStatus('Preparing your feedback…');
   try {
-    const data = await api('/api/end', json({ sessionId: state.sessionId }));
+    const { player, final } = await streamCoach('/api/end', json({ sessionId: state.sessionId }), {
+      bubbleExtra: 'summary',
+    });
     state.ended = true;
     releaseMic();
-    addBubble('coach', data.coachText, 'summary');
     try {
-      renderScorecard(data.scorecard, data.scorecardNote);
+      renderScorecard(final.scorecard, final.scorecardNote);
     } catch (err) {
       console.error(err);
       renderScorecard(null, 'Scorecard unavailable this time.');
     }
     els.mic.hidden = true;
     els.newBtn.hidden = false;
-    await playReply(data.audio);
+    await finishReply(player);
   } catch (err) {
     handleError(err);
   }
@@ -327,12 +378,11 @@ function releaseMic() {
 }
 
 function resetToSetup() {
-  state.player?.pause();
-  state.player = null;
+  stopPlayback();
   els.avatar.classList.remove('speaking');
   releaseMic();
   state.sessionId = null;
-  state.lastAudio = null;
+  state.lastClips = [];
   state.ended = false;
   els.mic.hidden = false;
   els.newBtn.hidden = true;
@@ -346,16 +396,71 @@ function json(body) {
   return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
-async function api(path, init) {
-  let res;
+const requestError = (message, status) => Object.assign(new Error(message), { status });
+
+// POST to a streaming coach route and render it live: the user's bubble, the
+// coach's text as it is generated, and audio clips queued as they arrive.
+// Resolves with the reply's player (call finishReply) and the done event.
+// On any failure, playback stops, this request's bubbles are removed (the
+// server has rolled the turn back), and the error is thrown with its status.
+async function streamCoach(path, init, { onSession, bubbleExtra = '' } = {}) {
+  stopPlayback();
+  const player = createReplyPlayer();
+  state.player = player;
+  const added = [];
+  let coachBubble = null;
   try {
-    res = await fetch(path, init);
-  } catch {
-    throw Object.assign(new Error('Network error — is the server running?'), { status: 0 });
+    let res;
+    try {
+      res = await fetch(path, init);
+    } catch {
+      throw requestError('Network error — is the server running?', 0);
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw requestError(data.error || `Request failed (${res.status})`, res.status);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (!line) continue;
+        const event = JSON.parse(line);
+        switch (event.type) {
+          case 'session':
+            onSession?.(event.sessionId);
+            break;
+          case 'user':
+            added.push(addBubble('you', event.text));
+            break;
+          case 'text':
+            if (!coachBubble) added.push((coachBubble = addBubble('coach', '', bubbleExtra)));
+            appendToBubble(coachBubble, event.delta);
+            break;
+          case 'audio':
+            player.add(event.data);
+            break;
+          case 'done':
+            state.lastClips = player.clips;
+            player.close();
+            return { player, final: event };
+          case 'error':
+            throw requestError(event.error, event.status);
+        }
+      }
+    }
+    throw requestError('Connection lost — try again.', 0);
+  } catch (err) {
+    player.stop();
+    if (state.player === player) state.player = null;
+    added.forEach((b) => b.remove());
+    throw err;
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { status: res.status });
-  }
-  return data;
 }

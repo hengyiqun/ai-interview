@@ -4,12 +4,13 @@ import { buildSystemPrompt } from './coach.js';
 export function createSessionStore() {
   const sessions = new Map();
   return {
-    create({ topics, level }) {
+    create({ topics, level, mode }) {
       const session = {
         id: randomUUID(),
         topics,
         level,
-        messages: [{ role: 'system', content: buildSystemPrompt({ topics, level }) }],
+        mode,
+        messages: [{ role: 'system', content: buildSystemPrompt({ topics, level, mode }) }],
       };
       sessions.set(session.id, session);
       return session;

@@ -1,6 +1,6 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
-import { END_INSTRUCTION, toSpeech } from './coach.js';
+import { END_INSTRUCTION, INTERVIEW_MODES, toSpeech } from './coach.js';
 import { createSessionStore } from './sessions.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
@@ -60,12 +60,17 @@ export function createApp({ ai, sessions = createSessionStore() }) {
     '/api/session',
     express.json(),
     handle(async (req) => {
-      const { topics, level } = req.body ?? {};
+      const { topics, level, mode } = req.body ?? {};
       const cleanTopics = Array.isArray(topics)
         ? topics.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim())
         : [];
       if (cleanTopics.length === 0) throw new HttpError(400, 'Pick at least one topic.');
-      const session = sessions.create({ topics: cleanTopics, level: level === 'mid' ? 'mid' : 'junior' });
+      const cleanMode = Object.hasOwn(INTERVIEW_MODES, mode) ? mode : INTERVIEW_MODES.coaching;
+      const session = sessions.create({
+        topics: cleanTopics,
+        level: level === 'mid' ? 'mid' : 'junior',
+        mode: cleanMode,
+      });
       return { sessionId: session.id, ...(await respond(session, KICKOFF)) };
     }),
   );

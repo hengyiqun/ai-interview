@@ -53,6 +53,14 @@ test('session start returns greeting with audio', async () => {
   assert.deepEqual(sent[1], { role: 'user', content: 'Please begin the interview.' });
 });
 
+test('session start applies the requested interview mode', async () => {
+  const res = await postJson('/api/session', { topics: ['System Design'], level: 'mid', mode: 'exam' });
+  assert.equal(res.status, 200);
+  const sent = ai.chatCalls[0];
+  assert.match(sent[0].content, /Mode: exam/);
+  assert.equal(sessions.get((await res.clone().json()).sessionId).mode, 'exam');
+});
+
 test('session start with no topics is 400', async () => {
   const res = await postJson('/api/session', { topics: [], level: 'junior' });
   assert.equal(res.status, 400);

@@ -1,6 +1,15 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
-import { END_INSTRUCTION, INTERVIEW_MODES, KICKOFF_MESSAGE, toSpeech } from './coach.js';
+import {
+  ANSWER_LIMITS,
+  END_INSTRUCTION,
+  INTERVIEW_MODES,
+  KICKOFF_MESSAGE,
+  nudgePhrase,
+  parseAnswerSeconds,
+  toSpeech,
+  withAnswerTime,
+} from './coach.js';
 import { createSessionStore } from './sessions.js';
 import { buildScoringMessages, parseScorecard } from './scorecard.js';
 import { createSentenceSplitter } from './sentences.js';
@@ -18,14 +27,15 @@ class HttpError extends Error {
 }
 
 // Coach responses stream as newline-delimited JSON events:
-//   {type:'session', sessionId} | {type:'user', text}   (first, route-specific)
+//   {type:'session', sessionId, limits:{soft,hard}} | {type:'user', text}   (first, route-specific)
 //   {type:'text', delta}                               (coach text as generated)
 //   {type:'audio', data}                               (base64 MP3, one per sentence, in order)
+//   {type:'nudge', data}                               (session only: time-up clip, before done)
 //   {type:'done', coachText, ...extras}                (terminal)
 //   {type:'error', status, error}                      (terminal)
 // Validation failures (400/404/422, STT errors) happen before the stream
 // starts and are returned as plain JSON with that status.
-export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutMs = 20000 }) {
+export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutMs = 20000, nudgeTimeoutMs = 5000 }) {
   const app = express();
   // Synthesis is faster than playback, so a few parallel TTS calls keep ahead
   // of the speaker without bursting the API (and tripping rate limits).
@@ -111,9 +121,11 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
     }
   };
 
-  const turn = (session, userText) => async (emit) => {
+  // The stored (and LLM-visible) answer carries an [Answer time] note; the
+  // transcript shown to the user gets the clean text.
+  const turn = (session, userText, answerSeconds) => async (emit) => {
     emit({ type: 'user', text: userText });
-    return { coachText: await streamReply(session, userText, emit) };
+    return { coachText: await streamReply(session, withAnswerTime(userText, answerSeconds), emit) };
   };
 
   app.post(
@@ -132,8 +144,19 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
         mode: cleanMode,
       });
       return async (emit) => {
-        emit({ type: 'session', sessionId: session.id });
-        return { coachText: await streamReply(session, KICKOFF_MESSAGE, emit) };
+        emit({ type: 'session', sessionId: session.id, limits: ANSWER_LIMITS[cleanMode] });
+        // The time-up interruption is synthesised alongside the greeting so it
+        // can play instantly later. It never fails or stalls the session.
+        const nudge = Promise.resolve()
+          .then(() => ai.speak(nudgePhrase(cleanMode)))
+          .catch((err) => {
+            console.warn('Nudge synthesis failed:', err.message);
+            return null;
+          });
+        const coachText = await streamReply(session, KICKOFF_MESSAGE, emit);
+        const nudgeClip = await withTimeout(nudge, nudgeTimeoutMs, 'Nudge synthesis');
+        if (nudgeClip) emit({ type: 'nudge', data: nudgeClip });
+        return { coachText };
       };
     }),
   );
@@ -151,7 +174,7 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
         throw new HttpError(502, err.message);
       }
       if (!userText?.trim()) throw new HttpError(422, EMPTY_TRANSCRIPT);
-      return turn(session, userText);
+      return turn(session, userText, parseAnswerSeconds(req.query.answerSeconds));
     }),
   );
 
@@ -159,11 +182,11 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
     '/api/text-turn',
     express.json(),
     streamed(async (req) => {
-      const { sessionId, text } = req.body ?? {};
+      const { sessionId, text, answerSeconds } = req.body ?? {};
       const session = requireSession(sessionId);
       const userText = typeof text === 'string' ? text.trim() : '';
       if (!userText) throw new HttpError(400, 'Type an answer first.');
-      return turn(session, userText);
+      return turn(session, userText, parseAnswerSeconds(answerSeconds));
     }),
   );
 
@@ -186,7 +209,7 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
           : Promise.resolve(null);
         const [coachText, scorecard] = await Promise.all([
           streamReply(session, END_INSTRUCTION, emit),
-          withTimeout(scoring, scoringTimeoutMs),
+          withTimeout(scoring, scoringTimeoutMs, 'Scorecard'),
         ]);
         if (scoringMessages && !scorecard) console.warn('Scorecard unavailable: could not parse model reply.');
         const scorecardNote = scorecard
@@ -203,13 +226,13 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
   return app;
 }
 
-// Resolve to null if the promise hasn't settled in time, so a stalled
-// scoring call can never block the end of a session.
-function withTimeout(promise, ms) {
+// Resolve to null if the promise hasn't settled in time, so a stalled side
+// task (scoring, nudge synthesis) can never block a session.
+function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((resolve) => {
     timer = setTimeout(() => {
-      console.warn(`Scorecard timed out after ${ms}ms.`);
+      console.warn(`${label} timed out after ${ms}ms.`);
       resolve(null);
     }, ms);
   });

@@ -312,3 +312,86 @@ test('a failed TTS sentence is retried once before being skipped', async () => {
   assert.deepEqual(ofType(evs, 'audio').map((e) => e.data), ['MP3:One.', 'MP3:Two.']);
   assert.equal(attempts['Two.'], 2);
 });
+
+const NUDGE_DRILL = "Time's up — one sentence, quickly.";
+const NUDGE_DEFAULT = "Let's pause there — give me your conclusion in one sentence.";
+
+test('session sends the mode limits and one nudge clip before done', async () => {
+  const evs = await events(await postJson('/api/session', { topics: ['Graphs'], level: 'junior', mode: 'drill' }));
+  assert.deepEqual(evs[0].limits, { soft: 45, hard: 75 });
+  const nudges = ofType(evs, 'nudge');
+  assert.equal(nudges.length, 1);
+  assert.equal(nudges[0].data, `MP3:${NUDGE_DRILL}`);
+  assert.ok(evs.indexOf(nudges[0]) < evs.length - 1);
+  assert.equal(evs.at(-1).type, 'done');
+  assert.ok(!ofType(evs, 'audio').some((e) => e.data.includes(NUDGE_DRILL)));
+});
+
+test('session without a mode uses the default limits', async () => {
+  const evs = await events(await postJson('/api/session', { topics: ['Graphs'], level: 'junior' }));
+  assert.deepEqual(evs[0].limits, { soft: 120, hard: 180 });
+});
+
+test('a failed nudge synthesis does not affect the greeting', async () => {
+  ai.speak = async (text) => {
+    if (text === NUDGE_DEFAULT) throw new Error('tts down');
+    return `MP3:${text}`;
+  };
+  const evs = await events(await postJson('/api/session', { topics: ['Graphs'], level: 'junior' }));
+  assert.equal(evs.at(-1).type, 'done');
+  assert.equal(ofType(evs, 'nudge').length, 0);
+  assert.equal(ofType(evs, 'audio').length, 2);
+});
+
+test('a stalled nudge synthesis is cut off by nudgeTimeoutMs', async () => {
+  const slow = fakeAi();
+  slow.speak = (text) => (text === NUDGE_DEFAULT ? new Promise(() => {}) : Promise.resolve(`MP3:${text}`));
+  const { srv, url } = await listen(createApp({ ai: slow, sessions: createSessionStore(), nudgeTimeoutMs: 50 }));
+  try {
+    const evs = await events(await postJson('/api/session', { topics: ['Graphs'], level: 'junior' }, url));
+    assert.equal(evs.at(-1).type, 'done');
+    assert.equal(ofType(evs, 'nudge').length, 0);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
+test('text turn stores the answer time but shows the clean answer', async () => {
+  const id = await startSession();
+  const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'typed answer', answerSeconds: 161 }));
+  assert.deepEqual(evs[0], { type: 'user', text: 'typed answer' });
+  const userMsg = sessions.get(id).messages.at(-2);
+  assert.deepEqual(userMsg, { role: 'user', content: 'typed answer\n\n[Answer time: 2m 41s]' });
+});
+
+test('voice turn takes answerSeconds from the query string', async () => {
+  const id = await startSession();
+  const res = await fetch(`${base}/api/turn?sessionId=${id}&answerSeconds=45`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'audio/webm' },
+    body: Buffer.from('fake-audio'),
+  });
+  const evs = await events(res);
+  assert.deepEqual(evs[0], { type: 'user', text: 'my answer' });
+  assert.match(sessions.get(id).messages.at(-2).content, /\[Answer time: 45s\]$/);
+});
+
+test('junk answerSeconds is ignored', async () => {
+  for (const answerSeconds of ['abc', -5, 1e9, undefined]) {
+    const id = await startSession();
+    const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'typed answer', answerSeconds }));
+    assert.equal(evs.at(-1).type, 'done');
+    assert.equal(sessions.get(id).messages.at(-2).content, 'typed answer');
+  }
+});
+
+test('a failed turn with an answer time leaves history unchanged', async () => {
+  const id = await startSession();
+  const before = sessions.get(id).messages.length;
+  ai.chatStream = async function* () {
+    throw new Error('boom');
+  };
+  const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'x', answerSeconds: 30 }));
+  assert.equal(evs.at(-1).type, 'error');
+  assert.equal(sessions.get(id).messages.length, before);
+});

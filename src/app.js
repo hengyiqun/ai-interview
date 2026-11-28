@@ -1,10 +1,9 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
-import { END_INSTRUCTION, toSpeech } from './coach.js';
+import { END_INSTRUCTION, KICKOFF_MESSAGE, toSpeech } from './coach.js';
 import { createSessionStore } from './sessions.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
-const KICKOFF = 'Please begin the interview.';
 const NOT_FOUND = "Session not found — start a new interview.";
 const EMPTY_TRANSCRIPT = "Didn't catch that — try again.";
 
@@ -66,7 +65,7 @@ export function createApp({ ai, sessions = createSessionStore() }) {
         : [];
       if (cleanTopics.length === 0) throw new HttpError(400, 'Pick at least one topic.');
       const session = sessions.create({ topics: cleanTopics, level: level === 'mid' ? 'mid' : 'junior' });
-      return { sessionId: session.id, ...(await respond(session, KICKOFF)) };
+      return { sessionId: session.id, ...(await respond(session, KICKOFF_MESSAGE)) };
     }),
   );
 

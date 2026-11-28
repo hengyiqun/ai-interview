@@ -130,3 +130,12 @@ test('end sends END_INSTRUCTION and returns feedback', async () => {
   const last = ai.chatCalls.at(-1).at(-1);
   assert.deepEqual(last, { role: 'user', content: END_INSTRUCTION });
 });
+
+test('empty LLM reply is 502 and history is rolled back', async () => {
+  const id = await startSession();
+  const msgCount = sessions.get(id).messages.length;
+  ai.chat = async () => '   ';
+  const res = await postJson('/api/text-turn', { sessionId: id, text: 'hi' });
+  assert.equal(res.status, 502);
+  assert.equal(sessions.get(id).messages.length, msgCount);
+});

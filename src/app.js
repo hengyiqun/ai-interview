@@ -24,7 +24,8 @@ export function createApp({ ai, sessions = createSessionStore() }) {
     session.messages.push({ role: 'user', content: userContent });
     let coachText;
     try {
-      coachText = await ai.chat(session.messages);
+      coachText = (await ai.chat(session.messages))?.trim();
+      if (!coachText) throw new Error('The coach returned an empty reply — try again.');
     } catch (err) {
       session.messages.pop();
       throw new HttpError(502, err.message);

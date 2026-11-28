@@ -89,7 +89,7 @@ els.start.addEventListener('click', async () => {
     els.setupStatus.textContent = '';
     showView('interview');
     addBubble('coach', data.coachText);
-    await play(data.audio);
+    await playReply(data.audio);
   } catch (err) {
     els.setupStatus.textContent = err.message;
     updateStart();
@@ -130,8 +130,13 @@ function addBubble(who, text, extra = '') {
   els.transcript.scrollTop = els.transcript.scrollHeight;
 }
 
+// Call for every new coach reply so Replay always matches the latest bubble.
+function playReply(audio) {
+  state.lastAudio = audio ?? null;
+  return play(state.lastAudio);
+}
+
 function play(audio) {
-  if (audio) state.lastAudio = audio;
   if (!audio) {
     idleStatus();
     setControls(true);
@@ -169,13 +174,27 @@ els.mic.addEventListener('click', async () => {
     state.recorder.stop();
     return;
   }
+  // Lock every control while the permission prompt may be open, so a second
+  // tap can't open a second stream and End/Send can't race the recording.
+  if (state.startingMic) return;
+  state.startingMic = true;
+  setControls(false);
+  setStatus('Waiting for the microphone…');
   try {
     state.stream ??= await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
     setStatus('Microphone unavailable — type your answer below instead.');
+    setControls(true);
     els.textInput.focus();
     return;
+  } finally {
+    state.startingMic = false;
   }
+  if (!state.sessionId || state.ended) {
+    releaseMic();
+    return;
+  }
+  els.mic.disabled = false;
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : '';
   const recorder = new MediaRecorder(state.stream, mimeType ? { mimeType } : undefined);
   const chunks = [];
@@ -220,7 +239,7 @@ async function sendTurn(request) {
     const data = await request();
     addBubble('you', data.userText);
     addBubble('coach', data.coachText);
-    await play(data.audio);
+    await playReply(data.audio);
   } catch (err) {
     handleError(err);
   }
@@ -236,7 +255,7 @@ els.end.addEventListener('click', async () => {
     addBubble('coach', data.coachText, 'summary');
     els.mic.hidden = true;
     els.newBtn.hidden = false;
-    await play(data.audio);
+    await playReply(data.audio);
   } catch (err) {
     handleError(err);
   }

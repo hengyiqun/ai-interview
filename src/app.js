@@ -2,6 +2,7 @@ import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { END_INSTRUCTION, KICKOFF_MESSAGE, toSpeech } from './coach.js';
 import { createSessionStore } from './sessions.js';
+import { buildScoringMessages, parseScorecard } from './scorecard.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 const NOT_FOUND = "Session not found — start a new interview.";
@@ -101,7 +102,29 @@ export function createApp({ ai, sessions = createSessionStore() }) {
   app.post(
     '/api/end',
     express.json(),
-    handle(async (req) => respond(requireSession(req.body?.sessionId), END_INSTRUCTION)),
+    handle(async (req) => {
+      const session = requireSession(req.body?.sessionId);
+      // Build before respond() pushes END_INSTRUCTION into history.
+      const scoringMessages = buildScoringMessages(session);
+      const summary = respond(session, END_INSTRUCTION);
+      const scoring = scoringMessages
+        ? ai.chat(scoringMessages).then(
+            (text) => parseScorecard(text, session.topics),
+            (err) => {
+              console.warn('Scorecard failed:', err.message);
+              return null;
+            },
+          )
+        : Promise.resolve(null);
+      const [reply, scorecard] = await Promise.all([summary, scoring]);
+      if (scoringMessages && !scorecard) console.warn('Scorecard unavailable: could not parse model reply.');
+      const scorecardNote = scorecard
+        ? null
+        : scoringMessages
+          ? 'Scorecard unavailable this time.'
+          : 'Answer at least one question to get a scorecard.';
+      return { ...reply, scorecard, scorecardNote };
+    }),
   );
 
   app.use(express.static(PUBLIC_DIR));

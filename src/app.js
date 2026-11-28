@@ -1,0 +1,109 @@
+import express from 'express';
+import { fileURLToPath } from 'node:url';
+import { END_INSTRUCTION, toSpeech } from './coach.js';
+import { createSessionStore } from './sessions.js';
+
+const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
+const KICKOFF = 'Please begin the interview.';
+const NOT_FOUND = "Session not found — start a new interview.";
+const EMPTY_TRANSCRIPT = "Didn't catch that — try again.";
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function createApp({ ai, sessions = createSessionStore() }) {
+  const app = express();
+
+  // Push the user message, get the coach reply, and synthesize speech.
+  // On LLM failure the user message is rolled back so history stays consistent.
+  async function respond(session, userContent) {
+    session.messages.push({ role: 'user', content: userContent });
+    let coachText;
+    try {
+      coachText = await ai.chat(session.messages);
+    } catch (err) {
+      session.messages.pop();
+      throw new HttpError(502, err.message);
+    }
+    session.messages.push({ role: 'assistant', content: coachText });
+    let audio = null;
+    try {
+      audio = await ai.speak(toSpeech(coachText));
+    } catch (err) {
+      console.warn('TTS failed, continuing with text only:', err.message);
+    }
+    return { coachText, audio: audio ?? null };
+  }
+
+  function requireSession(id) {
+    const session = typeof id === 'string' ? sessions.get(id) : undefined;
+    if (!session) throw new HttpError(404, NOT_FOUND);
+    return session;
+  }
+
+  const handle = (fn) => async (req, res) => {
+    try {
+      res.json(await fn(req));
+    } catch (err) {
+      const status = err.status ?? 500;
+      if (status >= 500) console.error(err);
+      res.status(status).json({ error: err.message });
+    }
+  };
+
+  app.post(
+    '/api/session',
+    express.json(),
+    handle(async (req) => {
+      const { topics, level } = req.body ?? {};
+      const cleanTopics = Array.isArray(topics)
+        ? topics.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim())
+        : [];
+      if (cleanTopics.length === 0) throw new HttpError(400, 'Pick at least one topic.');
+      const session = sessions.create({ topics: cleanTopics, level: level === 'mid' ? 'mid' : 'junior' });
+      return { sessionId: session.id, ...(await respond(session, KICKOFF)) };
+    }),
+  );
+
+  app.post(
+    '/api/turn',
+    express.raw({ type: '*/*', limit: '15mb' }),
+    handle(async (req) => {
+      const session = requireSession(req.query.sessionId);
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(422, EMPTY_TRANSCRIPT);
+      let userText;
+      try {
+        userText = await ai.transcribe(req.body);
+      } catch (err) {
+        throw new HttpError(502, err.message);
+      }
+      if (!userText?.trim()) throw new HttpError(422, EMPTY_TRANSCRIPT);
+      return { userText, ...(await respond(session, userText)) };
+    }),
+  );
+
+  app.post(
+    '/api/text-turn',
+    express.json(),
+    handle(async (req) => {
+      const { sessionId, text } = req.body ?? {};
+      const session = requireSession(sessionId);
+      const userText = typeof text === 'string' ? text.trim() : '';
+      if (!userText) throw new HttpError(400, 'Type an answer first.');
+      return { userText, ...(await respond(session, userText)) };
+    }),
+  );
+
+  app.post(
+    '/api/end',
+    express.json(),
+    handle(async (req) => respond(requireSession(req.body?.sessionId), END_INSTRUCTION)),
+  );
+
+  app.use(express.static(PUBLIC_DIR));
+  return app;
+}

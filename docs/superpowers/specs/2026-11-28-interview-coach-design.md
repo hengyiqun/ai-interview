@@ -19,8 +19,8 @@ A browser-based mock-interview coach for aspiring junior to mid-level software e
 - Long, lecture-like replies. Spoken answers have to be short to be bearable.
 
 ## Constraints
-- Node.js. The user is on Node 16.13, so the code must not rely on built-in `fetch`. It uses `node-fetch@2` as a fallback.
-- All AI goes through Inworld with one API key: STT, LLM (OpenAI-compatible router) and TTS. The key stays server-side in `.env`.
+- Node.js 26 (the user upgraded): use built-in `fetch` and `process.loadEnvFile`, so there are no extra dependencies for either.
+- All AI goes through Inworld with one API key: STT, LLM (OpenAI-compatible router) and TTS. The key stays server-side in `.env` (`.env.dev` is also loaded if present, since it's already gitignored).
 
 ## Approaches
 - **A. Tap-to-talk, turn-based (chosen).** The browser records with MediaRecorder (webm/opus), and the user taps to stop. The server then runs Inworld STT, LLM and TTS and sends back text and audio. It's simple and reliable and never interrupts, at the cost of about 2–3 seconds of delay per turn.

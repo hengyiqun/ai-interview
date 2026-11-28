@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview Coach</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">Interview Coach</span>
+    <span class="tagline">Spoken mock interviews for junior and mid-level engineers</span>
+  </header>
+
+  <main>
+    <section id="setup" class="setup">
+      <h1>What do you want to practise?</h1>
+      <p class="hint">Pick one or more topics. The coach rotates between them.</p>
+      <div id="chips" class="chips" role="group" aria-label="Topics"></div>
+      <form id="custom-form" class="custom">
+        <input id="custom-input" type="text" maxlength="60" placeholder="Add your own topic, e.g. React hooks" aria-label="Custom topic">
+        <button type="submit" class="btn secondary">Add</button>
+      </form>
+      <div class="level" role="radiogroup" aria-label="Level">
+        <span class="label">Level</span>
+        <button type="button" class="seg active" data-level="junior" role="radio" aria-checked="true">Junior</button>
+        <button type="button" class="seg" data-level="mid" role="radio" aria-checked="false">Mid</button>
+      </div>
+      <button id="start" class="btn primary large" disabled>Start interview</button>
+      <p id="setup-status" class="status-line" aria-live="polite"></p>
+    </section>
+
+    <section id="interview" class="interview" hidden>
+      <div class="coach-card">
+        <div id="avatar" class="avatar" aria-hidden="true">A</div>
+        <div class="coach-name">Alex · your interviewer</div>
+        <p id="status" class="status-line" aria-live="polite">Ready</p>
+        <button id="mic" class="mic" aria-label="Tap to answer" disabled>
+          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+        </button>
+        <button id="new" class="btn primary large" hidden>New interview</button>
+        <div class="row">
+          <button id="replay" class="btn secondary" disabled>Replay</button>
+          <button id="end" class="btn danger" disabled>End session</button>
+        </div>
+        <form id="text-form" class="text-form">
+          <input id="text-input" type="text" placeholder="Or type your answer…" aria-label="Type your answer" disabled>
+          <button type="submit" class="btn secondary" disabled>Send</button>
+        </form>
+      </div>
+      <div class="transcript-panel">
+        <h2>Transcript</h2>
+        <div id="transcript" class="transcript" aria-live="polite"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js" type="module"></script>
+</body>
+</html>

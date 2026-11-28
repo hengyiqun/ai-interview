@@ -1,0 +1,17 @@
+{
+  "name": "ai-interview-coach",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Voice-driven AI interview coach for junior to mid-level software engineers (Inworld STT/LLM/TTS)",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  }
+}

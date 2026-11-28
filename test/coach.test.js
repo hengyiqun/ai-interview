@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESET_TOPICS, buildSystemPrompt, END_INSTRUCTION, INTERVIEW_MODES, toSpeech } from '../src/coach.js';
+import { PRESET_TOPICS, buildSystemPrompt, END_INSTRUCTION, INTERVIEW_MODES, toSpeech, ANSWER_LIMITS, nudgePhrase, parseAnswerSeconds, withAnswerTime } from '../src/coach.js';
 
 test('PRESET_TOPICS has the six spec topics', () => {
   assert.equal(PRESET_TOPICS.length, 6);
@@ -38,4 +38,38 @@ test('toSpeech strips markdown', () => {
 
 test('toSpeech truncates to 2000 chars', () => {
   assert.ok(toSpeech('A. '.repeat(1500)).length <= 2000);
+});
+
+test('ANSWER_LIMITS per mode', () => {
+  assert.deepEqual(ANSWER_LIMITS.drill, { soft: 45, hard: 75 });
+  for (const m of ['coaching', 'realistic', 'exam']) assert.deepEqual(ANSWER_LIMITS[m], { soft: 120, hard: 180 });
+});
+
+test('nudgePhrase per mode', () => {
+  const def = "Let's pause there — give me your conclusion in one sentence.";
+  assert.equal(nudgePhrase('drill'), "Time's up — one sentence, quickly.");
+  assert.equal(nudgePhrase('exam'), def);
+  assert.equal(nudgePhrase(undefined), def);
+});
+
+test('parseAnswerSeconds accepts 0–3600 and rejects junk', () => {
+  assert.equal(parseAnswerSeconds('161'), 161);
+  assert.equal(parseAnswerSeconds(42.6), 43);
+  assert.equal(parseAnswerSeconds(0), 0);
+  for (const bad of ['abc', -5, 3601, undefined, null, Infinity, '']) assert.equal(parseAnswerSeconds(bad), null);
+});
+
+test('withAnswerTime appends a readable note', () => {
+  assert.equal(withAnswerTime('My answer', 161), 'My answer\n\n[Answer time: 2m 41s]');
+  assert.match(withAnswerTime('x', 45), /\[Answer time: 45s\]$/);
+  assert.match(withAnswerTime('x', 120), /\[Answer time: 2m 0s\]$/);
+  assert.equal(withAnswerTime('x', null), 'x');
+});
+
+test('buildSystemPrompt includes the pacing rule for the mode', () => {
+  const drill = buildSystemPrompt({ topics: ['Graphs'], level: 'junior', mode: 'drill' });
+  assert.match(drill, /45 seconds/);
+  assert.match(drill, /Answer time/);
+  assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior', mode: 'exam' }), /not comment on pacing during the interview/);
+  assert.match(buildSystemPrompt({ topics: ['Graphs'], level: 'junior' }), /2 minutes/);
 });

@@ -32,6 +32,8 @@ const state = {
   ended: false,
   transcript: [],
   currentPractice: null,
+  limits: null, // {soft, hard} answer-time limits for the session's mode
+  nudgeClip: null, // base64 MP3 the coach plays at the hard limit
 };
 
 const HISTORY_KEY = 'ai-interview-history';
@@ -201,7 +203,9 @@ els.start.addEventListener('click', async () => {
   try {
     const body = json({ topics: [...state.selected], level: state.level, mode: state.mode });
     const { player } = await streamCoach('/api/session', body, {
-      onSession(id) {
+      onSession(id, limits) {
+        state.limits = limits ?? null;
+        state.nudgeClip = null;
         state.sessionId = id;
         state.ended = false;
         state.lastClips = [];
@@ -335,7 +339,82 @@ async function finishReply(player) {
   state.player = null;
   idleStatus();
   setControls(true);
+  // Replay leaves a running clock alone; a fresh turn starts it from zero.
+  if (!state.ended && !answerClock.active) answerClock.start();
 }
+
+// ---------- Answer clock ----------
+// Counts the candidate's turn from the moment the coach hands it back until
+// the answer is sent (thinking time counts, as in a real interview). Warns at
+// the mode's soft limit and plays the coach's time-up clip once at the hard limit.
+const answerClock = (() => {
+  const clockEl = $('answer-clock');
+  const timeEl = $('answer-time');
+  const hintEl = $('answer-hint');
+  let startedAt = 0;
+  let banked = 0; // seconds counted before the latest pause
+  let timer = null;
+  let nudged = false;
+  let nudgeAudio = null;
+
+  const seconds = () => Math.floor(banked + (timer ? (performance.now() - startedAt) / 1000 : 0));
+  const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+  function render() {
+    const s = seconds();
+    const { soft, hard } = state.limits ?? { soft: Infinity, hard: Infinity };
+    const level = s >= hard ? 'over' : s >= soft ? 'warn' : '';
+    timeEl.textContent = fmt(s);
+    clockEl.classList.toggle('warn', level === 'warn');
+    clockEl.classList.toggle('over', level === 'over');
+    hintEl.textContent = level === 'over' ? 'Time’s up — wrap up now' : level === 'warn' ? 'Start wrapping up' : '';
+    if (level === 'over' && !nudged && state.nudgeClip && !state.player) {
+      nudged = true;
+      nudgeAudio = new Audio('data:audio/mpeg;base64,' + state.nudgeClip);
+      nudgeAudio.play().catch(() => {}); // the red clock still says it
+    }
+  }
+
+  function run() {
+    startedAt = performance.now();
+    timer = setInterval(render, 250);
+    render();
+  }
+
+  return {
+    get active() {
+      return !clockEl.hidden;
+    },
+    start() {
+      this.reset();
+      clockEl.hidden = false;
+      run();
+    },
+    // Stop counting and return whole seconds, e.g. when the answer is sent.
+    pause() {
+      if (timer) {
+        banked = seconds();
+        clearInterval(timer);
+        timer = null;
+      }
+      return Math.floor(banked);
+    },
+    // Continue after a failed turn, from where it stopped.
+    resume() {
+      if (!clockEl.hidden && !timer) run();
+    },
+    reset() {
+      clearInterval(timer);
+      timer = null;
+      banked = 0;
+      nudged = false;
+      nudgeAudio?.pause();
+      nudgeAudio = null;
+      clockEl.hidden = true;
+      render();
+    },
+  };
+})();
 
 els.replay.addEventListener('click', () => {
   stopPlayback();
@@ -383,7 +462,8 @@ els.mic.addEventListener('click', async () => {
     els.mic.classList.remove('recording');
     els.mic.setAttribute('aria-label', 'Tap to answer');
     const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-    sendTurn(`/api/turn?sessionId=${encodeURIComponent(state.sessionId)}`, {
+    const answerSeconds = answerClock.pause();
+    sendTurn(`/api/turn?sessionId=${encodeURIComponent(state.sessionId)}&answerSeconds=${answerSeconds}`, {
       method: 'POST',
       headers: { 'Content-Type': blob.type },
       body: blob,
@@ -405,7 +485,8 @@ els.textForm.addEventListener('submit', (e) => {
   const text = els.textInput.value.trim();
   if (!text) return;
   els.textInput.value = '';
-  sendTurn('/api/text-turn', json({ sessionId: state.sessionId, text }), { restoreText: text });
+  const answerSeconds = answerClock.pause();
+  sendTurn('/api/text-turn', json({ sessionId: state.sessionId, text, answerSeconds }), { restoreText: text });
 });
 
 async function sendTurn(path, init, { restoreText } = {}) {
@@ -413,6 +494,7 @@ async function sendTurn(path, init, { restoreText } = {}) {
   setStatus('Thinking…');
   try {
     const { player } = await streamCoach(path, init);
+    answerClock.reset(); // the answer landed; the next turn starts from zero
     await finishReply(player);
   } catch (err) {
     // The server rolled the turn back; give a typed answer back to the user.
@@ -424,11 +506,13 @@ async function sendTurn(path, init, { restoreText } = {}) {
 els.end.addEventListener('click', async () => {
   setControls(false);
   setStatus('Preparing your feedback…');
+  answerClock.pause();
   try {
     const { player, final } = await streamCoach('/api/end', json({ sessionId: state.sessionId }), {
       bubbleExtra: 'summary',
     });
     state.ended = true;
+    answerClock.reset();
     releaseMic();
     const practice = {
       ...state.currentPractice,
@@ -510,6 +594,7 @@ function handleError(err) {
   }
   setStatus(err.message);
   setControls(true);
+  answerClock.resume(); // the turn was rolled back; it's still the user's go
 }
 
 function releaseMic() {
@@ -519,6 +604,9 @@ function releaseMic() {
 
 function resetToSetup() {
   stopPlayback();
+  answerClock.reset();
+  state.limits = null;
+  state.nudgeClip = null;
   els.avatar.classList.remove('speaking');
   releaseMic();
   state.sessionId = null;
@@ -578,7 +666,7 @@ async function streamCoach(path, init, { onSession, bubbleExtra = '' } = {}) {
         const event = JSON.parse(line);
         switch (event.type) {
           case 'session':
-            onSession?.(event.sessionId);
+            onSession?.(event.sessionId, event.limits);
             break;
           case 'user':
             userText = event.text;
@@ -587,6 +675,9 @@ async function streamCoach(path, init, { onSession, bubbleExtra = '' } = {}) {
           case 'text':
             if (!coachBubble) added.push((coachBubble = addBubble('coach', '', bubbleExtra)));
             appendToBubble(coachBubble, event.delta);
+            break;
+          case 'nudge':
+            state.nudgeClip = event.data;
             break;
           case 'audio':
             player.add(event.data);

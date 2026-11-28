@@ -99,7 +99,7 @@ function renderHistory() {
     const feedback = document.createElement('p');
     feedback.className = 'history-feedback';
     feedback.textContent = item.feedback || 'No final feedback was recorded.';
-    content.append(feedback);
+    content.append(createScorecard(item.scorecard, item.scorecardNote || 'Scorecard not available for this interview.'), feedback);
     (item.transcript || []).forEach((turn) => {
       const line = document.createElement('p');
       line.className = `history-turn ${turn.role}`;
@@ -471,7 +471,7 @@ function scoreRow({ name, score, note }) {
   return row;
 }
 
-function renderScorecard(scorecard, note) {
+function createScorecard(scorecard, note) {
   const card = el('section', 'scorecard');
   card.setAttribute('aria-label', 'Scorecard');
   const header = el('div', 'sc-header');
@@ -491,6 +491,11 @@ function renderScorecard(scorecard, note) {
     scorecard.focusAreas.forEach((f) => list.append(el('li', '', f)));
     card.append(list);
   }
+  return card;
+}
+
+function renderScorecard(scorecard, note) {
+  const card = createScorecard(scorecard, note);
   els.transcript.append(card);
   card.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }

@@ -386,8 +386,16 @@ els.end.addEventListener('click', async () => {
       completedAt: new Date().toISOString(),
       feedback: data.coachText,
       transcript: state.transcript,
+      scorecard: data.scorecard || null,
+      scorecardNote: data.scorecardNote || null,
     };
     writeHistory([practice, ...readHistory()]);
+    try {
+      renderScorecard(data.scorecard, data.scorecardNote);
+    } catch (err) {
+      console.error(err);
+      renderScorecard(null, 'Scorecard unavailable this time.');
+    }
     els.mic.hidden = true;
     els.newBtn.hidden = false;
     await playReply(data.audio);
@@ -395,6 +403,48 @@ els.end.addEventListener('click', async () => {
     handleError(err);
   }
 });
+
+// ---------- Scorecard ----------
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function scoreRow({ name, score, note }) {
+  const row = el('div', 'sc-row');
+  const bar = el('div', 'sc-bar');
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', `${score} out of 5`);
+  for (let i = 1; i <= 5; i++) bar.append(el('span', i <= score ? 'on' : ''));
+  row.append(el('span', 'sc-name', name), bar, el('span', 'sc-score', String(score)), el('span', 'sc-note', note));
+  return row;
+}
+
+function renderScorecard(scorecard, note) {
+  const card = el('section', 'scorecard');
+  card.setAttribute('aria-label', 'Scorecard');
+  const header = el('div', 'sc-header');
+  header.append(el('h3', '', 'Scorecard'));
+  if (!scorecard) {
+    card.append(header, el('p', 'sc-empty', note || 'Scorecard unavailable this time.'));
+  } else {
+    header.append(el('span', 'sc-overall', `${scorecard.overall.toFixed(1)} / 5`));
+    card.append(header);
+    scorecard.rubric.forEach((r) => card.append(scoreRow(r)));
+    if (scorecard.topics.length) {
+      card.append(el('h4', '', 'Topics'));
+      scorecard.topics.forEach((t) => card.append(scoreRow(t)));
+    }
+    card.append(el('h4', '', 'Focus next'));
+    const list = el('ul', 'sc-focus');
+    scorecard.focusAreas.forEach((f) => list.append(el('li', '', f)));
+    card.append(list);
+  }
+  els.transcript.append(card);
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 
 els.newBtn.addEventListener('click', resetToSetup);
 

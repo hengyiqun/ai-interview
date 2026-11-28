@@ -6,11 +6,24 @@ import { END_INSTRUCTION } from '../src/coach.js';
 
 let server, base, ai, sessions;
 
+const SCORE = {
+  rubric: ['Correctness', 'Depth', 'Communication', 'Structure'].map((name) => ({ name, score: 4, note: 'ok' })),
+  topics: [],
+  focusAreas: ['Practise caching'],
+};
+
 beforeEach(async () => {
   ai = {
     chatCalls: [],
+    scoreCalls: 0,
+    scoreReply: JSON.stringify(SCORE),
     transcribe: async () => 'my answer',
     chat: async (messages) => {
+      if (messages[0].content.includes('strict grader')) {
+        ai.scoreCalls++;
+        if (ai.scoreReply instanceof Error) throw ai.scoreReply;
+        return ai.scoreReply;
+      }
       ai.chatCalls.push(structuredClone(messages));
       return 'Coach reply';
     },
@@ -146,4 +159,77 @@ test('empty LLM reply is 502 and history is rolled back', async () => {
   const res = await postJson('/api/text-turn', { sessionId: id, text: 'hi' });
   assert.equal(res.status, 502);
   assert.equal(sessions.get(id).messages.length, msgCount);
+});
+
+test('end returns a scorecard after at least one answer', async () => {
+  const id = await startSession();
+  await postJson('/api/text-turn', { sessionId: id, text: 'my answer' });
+  const res = await postJson('/api/end', { sessionId: id });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.coachText, 'Coach reply');
+  assert.equal(body.scorecard.rubric.length, 4);
+  assert.equal(body.scorecard.overall, 4);
+  assert.equal(body.scorecardNote, null);
+  const msgs = sessions.get(id).messages;
+  assert.deepEqual(msgs.slice(-2), [
+    { role: 'user', content: END_INSTRUCTION },
+    { role: 'assistant', content: 'Coach reply' },
+  ]);
+  assert.ok(msgs.every((m) => !m.content.includes('strict grader')));
+});
+
+test('end with no answers skips scoring', async () => {
+  const id = await startSession();
+  const body = await (await postJson('/api/end', { sessionId: id })).json();
+  assert.equal(body.scorecard, null);
+  assert.equal(body.scorecardNote, 'Answer at least one question to get a scorecard.');
+  assert.equal(ai.scoreCalls, 0);
+});
+
+test('scoring failure or bad JSON still returns the summary', async () => {
+  for (const reply of [new Error('scoring down'), 'not json']) {
+    const id = await startSession();
+    await postJson('/api/text-turn', { sessionId: id, text: 'my answer' });
+    ai.scoreReply = reply;
+    const res = await postJson('/api/end', { sessionId: id });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.coachText, 'Coach reply');
+    assert.equal(body.scorecard, null);
+    assert.equal(body.scorecardNote, 'Scorecard unavailable this time.');
+  }
+});
+
+test('summary failure on end is 502 and history is rolled back', async () => {
+  const id = await startSession();
+  await postJson('/api/text-turn', { sessionId: id, text: 'my answer' });
+  const msgCount = sessions.get(id).messages.length;
+  const stub = ai.chat;
+  ai.chat = async (messages) => {
+    if (messages[0].content.includes('strict grader')) return stub(messages);
+    throw new Error('summary boom');
+  };
+  const res = await postJson('/api/end', { sessionId: id });
+  assert.equal(res.status, 502);
+  assert.equal(sessions.get(id).messages.length, msgCount);
+});
+
+test('a stalled scoring call times out and the summary still returns', async () => {
+  const stalledAi = { ...ai, chat: async (messages) => (messages[0].content.includes('strict grader') ? new Promise(() => {}) : 'Coach reply') };
+  const store = createSessionStore();
+  const app = createApp({ ai: stalledAi, sessions: store, scoringTimeoutMs: 50 });
+  const srv = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}`;
+    const post = (p, b) => fetch(url + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json());
+    const { sessionId } = await post('/api/session', { topics: ['Graphs'], level: 'junior' });
+    await post('/api/text-turn', { sessionId, text: 'answer' });
+    const body = await post('/api/end', { sessionId });
+    assert.equal(body.coachText, 'Coach reply');
+    assert.equal(body.scorecard, null);
+    assert.equal(body.scorecardNote, 'Scorecard unavailable this time.');
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
 });

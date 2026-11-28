@@ -1,10 +1,10 @@
 import express from 'express';
 import { fileURLToPath } from 'node:url';
-import { END_INSTRUCTION, INTERVIEW_MODES, toSpeech } from './coach.js';
+import { END_INSTRUCTION, INTERVIEW_MODES, KICKOFF_MESSAGE, toSpeech } from './coach.js';
 import { createSessionStore } from './sessions.js';
+import { buildScoringMessages, parseScorecard } from './scorecard.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
-const KICKOFF = 'Please begin the interview.';
 const NOT_FOUND = "Session not found — start a new interview.";
 const EMPTY_TRANSCRIPT = "Didn't catch that — try again.";
 
@@ -15,7 +15,7 @@ class HttpError extends Error {
   }
 }
 
-export function createApp({ ai, sessions = createSessionStore() }) {
+export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutMs = 20000 }) {
   const app = express();
 
   // Push the user message, get the coach reply, and synthesize speech.
@@ -71,7 +71,7 @@ export function createApp({ ai, sessions = createSessionStore() }) {
         level: level === 'mid' ? 'mid' : 'junior',
         mode: cleanMode,
       });
-      return { sessionId: session.id, ...(await respond(session, KICKOFF)) };
+      return { sessionId: session.id, ...(await respond(session, KICKOFF_MESSAGE)) };
     }),
   );
 
@@ -107,9 +107,44 @@ export function createApp({ ai, sessions = createSessionStore() }) {
   app.post(
     '/api/end',
     express.json(),
-    handle(async (req) => respond(requireSession(req.body?.sessionId), END_INSTRUCTION)),
+    handle(async (req) => {
+      const session = requireSession(req.body?.sessionId);
+      // Build before respond() pushes END_INSTRUCTION into history.
+      const scoringMessages = buildScoringMessages(session);
+      const summary = respond(session, END_INSTRUCTION);
+      const scoring = scoringMessages
+        ? ai.chat(scoringMessages).then(
+            (text) => parseScorecard(text, session.topics),
+            (err) => {
+              console.warn('Scorecard failed:', err.message);
+              return null;
+            },
+          )
+        : Promise.resolve(null);
+      const [reply, scorecard] = await Promise.all([summary, withTimeout(scoring, scoringTimeoutMs)]);
+      if (scoringMessages && !scorecard) console.warn('Scorecard unavailable: could not parse model reply.');
+      const scorecardNote = scorecard
+        ? null
+        : scoringMessages
+          ? 'Scorecard unavailable this time.'
+          : 'Answer at least one question to get a scorecard.';
+      return { ...reply, scorecard, scorecardNote };
+    }),
   );
 
   app.use(express.static(PUBLIC_DIR));
   return app;
+}
+
+// Resolve to null if the promise hasn't settled in time, so a stalled
+// scoring call can never block the end of a session.
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      console.warn(`Scorecard timed out after ${ms}ms.`);
+      resolve(null);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }

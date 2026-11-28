@@ -58,6 +58,8 @@ Your replies are converted to speech, so:
 - Say symbols as words, for example "O of n log n".`;
 }
 
+export const KICKOFF_MESSAGE = 'Please begin the interview.';
+
 export const END_INSTRUCTION =
   'The interview is now over. Give me spoken feedback on my overall performance: two or three strengths, the most important gaps you noticed, and two or three concrete things I should study or practise next. Speak naturally in plain prose, no lists or markdown, under 150 words, and end with a short word of encouragement.';
 

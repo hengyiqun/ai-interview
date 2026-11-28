@@ -2,7 +2,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/app.js';
 import { createSessionStore } from '../src/sessions.js';
-import { END_INSTRUCTION } from '../src/coach.js';
+import { END_INSTRUCTION, KICKOFF_MESSAGE } from '../src/coach.js';
 
 let server, base, ai, sessions;
 
@@ -12,33 +12,45 @@ const SCORE = {
   focusAreas: ['Practise caching'],
 };
 
-beforeEach(async () => {
-  ai = {
+function fakeAi() {
+  const fake = {
     chatCalls: [],
     scoreCalls: 0,
     scoreReply: JSON.stringify(SCORE),
+    reply: ['Good start. ', 'Now, how would', ' you scale it?'],
     transcribe: async () => 'my answer',
-    chat: async (messages) => {
-      if (messages[0].content.includes('strict grader')) {
-        ai.scoreCalls++;
-        if (ai.scoreReply instanceof Error) throw ai.scoreReply;
-        return ai.scoreReply;
-      }
-      ai.chatCalls.push(structuredClone(messages));
-      return 'Coach reply';
+    async *chatStream(messages) {
+      fake.chatCalls.push(structuredClone(messages));
+      for (const d of fake.reply) yield d;
     },
-    speak: async () => 'MP3',
+    chat: async () => {
+      fake.scoreCalls++;
+      if (fake.scoreReply instanceof Error) throw fake.scoreReply;
+      return fake.scoreReply;
+    },
+    speak: async (text) => `MP3:${text}`,
   };
+  return fake;
+}
+const COACH_TEXT = 'Good start. Now, how would you scale it?';
+
+async function listen(app) {
+  const srv = await new Promise((r) => {
+    const s = app.listen(0, () => r(s));
+  });
+  return { srv, url: `http://127.0.0.1:${srv.address().port}` };
+}
+
+beforeEach(async () => {
+  ai = fakeAi();
   sessions = createSessionStore();
-  const app = createApp({ ai, sessions });
-  await new Promise((r) => (server = app.listen(0, r)));
-  base = `http://127.0.0.1:${server.address().port}`;
+  ({ srv: server, url: base } = await listen(createApp({ ai, sessions })));
 });
 
 afterEach(() => new Promise((r) => server.close(r)));
 
-const postJson = (path, body) =>
-  fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const postJson = (path, body, url = base) =>
+  fetch(url + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 const postAudio = (sessionId) =>
   fetch(`${base}/api/turn?sessionId=${sessionId}`, {
@@ -47,23 +59,30 @@ const postAudio = (sessionId) =>
     body: Buffer.from('fake-audio'),
   });
 
-async function startSession() {
-  const res = await postJson('/api/session', { topics: ['System Design'], level: 'junior' });
-  return (await res.json()).sessionId;
+async function events(res) {
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /application\/x-ndjson/);
+  return (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+const ofType = (evs, type) => evs.filter((e) => e.type === type);
+
+async function startSession(url = base) {
+  const evs = await events(await postJson('/api/session', { topics: ['System Design'], level: 'junior' }, url));
+  return evs[0].sessionId;
 }
 
-test('session start returns greeting with audio', async () => {
-  const res = await postJson('/api/session', { topics: ['System Design'], level: 'mid' });
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.coachText, 'Coach reply');
-  assert.equal(body.audio, 'MP3');
-  assert.ok(body.sessionId);
+test('session start streams sessionId, text, per-sentence audio, then done', async () => {
+  const evs = await events(await postJson('/api/session', { topics: ['System Design'], level: 'mid' }));
+  assert.equal(evs[0].type, 'session');
+  assert.ok(evs[0].sessionId);
+  assert.equal(ofType(evs, 'text').map((e) => e.delta).join(''), COACH_TEXT);
+  assert.deepEqual(ofType(evs, 'audio').map((e) => e.data), ['MP3:Good start.', 'MP3:Now, how would you scale it?']);
+  assert.deepEqual(evs.at(-1), { type: 'done', coachText: COACH_TEXT });
   const sent = ai.chatCalls[0];
   assert.equal(sent.length, 2);
   assert.equal(sent[0].role, 'system');
   assert.match(sent[0].content, /System Design/);
-  assert.deepEqual(sent[1], { role: 'user', content: 'Please begin the interview.' });
+  assert.deepEqual(sent[1], { role: 'user', content: KICKOFF_MESSAGE });
 });
 
 test('session start with no topics is 400', async () => {
@@ -71,26 +90,23 @@ test('session start with no topics is 400', async () => {
   assert.equal(res.status, 400);
 });
 
-test('voice turn transcribes, replies and records history', async () => {
+test('voice turn emits the transcript first and records history', async () => {
   const id = await startSession();
-  const res = await postAudio(id);
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.userText, 'my answer');
-  assert.equal(body.coachText, 'Coach reply');
-  const msgs = sessions.get(id).messages;
-  assert.deepEqual(msgs.slice(-2), [
+  const evs = await events(await postAudio(id));
+  assert.deepEqual(evs[0], { type: 'user', text: 'my answer' });
+  assert.equal(evs.at(-1).coachText, COACH_TEXT);
+  assert.deepEqual(sessions.get(id).messages.slice(-2), [
     { role: 'user', content: 'my answer' },
-    { role: 'assistant', content: 'Coach reply' },
+    { role: 'assistant', content: COACH_TEXT },
   ]);
 });
 
 test('text turn replies without STT', async () => {
   const id = await startSession();
   ai.transcribe = async () => assert.fail('should not transcribe');
-  const res = await postJson('/api/text-turn', { sessionId: id, text: 'typed answer' });
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).userText, 'typed answer');
+  const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'typed answer' }));
+  assert.deepEqual(evs[0], { type: 'user', text: 'typed answer' });
+  assert.equal(evs.at(-1).type, 'done');
 });
 
 test('empty transcript is 422 and does not call chat', async () => {
@@ -111,116 +127,150 @@ test('unknown session is 404 on every turn route', async () => {
   assert.equal((await postJson('/api/end', { sessionId: 'nope' })).status, 404);
 });
 
-test('chat failure is 502 and history is rolled back', async () => {
+test('chat failure mid-stream emits a 502 error event and rolls back history', async () => {
   const id = await startSession();
   const msgCount = sessions.get(id).messages.length;
-  ai.chat = async () => {
-    throw new Error('Inworld /v1/chat/completions failed (500): boom');
+  ai.chatStream = async function* () {
+    yield 'Partial. ';
+    throw new Error('Inworld stream failed: boom');
   };
-  const res = await postAudio(id);
-  assert.equal(res.status, 502);
-  assert.match((await res.json()).error, /boom/);
+  const evs = await events(await postAudio(id));
+  const last = evs.at(-1);
+  assert.equal(last.type, 'error');
+  assert.equal(last.status, 502);
+  assert.match(last.error, /boom/);
+  assert.equal(ofType(evs, 'done').length, 0);
   assert.equal(sessions.get(id).messages.length, msgCount);
 });
 
-test('TTS failure still returns text with audio null', async () => {
+test('no audio is emitted after an error event', async () => {
+  const id = await startSession();
+  let releaseSpeak;
+  ai.speak = () => new Promise((r) => (releaseSpeak = () => r('MP3:late')));
+  ai.chatStream = async function* () {
+    yield 'First sentence. ';
+    throw new Error('boom');
+  };
+  const res = await postAudio(id);
+  setTimeout(() => releaseSpeak?.(), 20);
+  const evs = await events(res);
+  assert.equal(evs.at(-1).type, 'error');
+  assert.equal(ofType(evs, 'audio').length, 0);
+});
+
+test('empty reply emits a 502 error event and rolls back history', async () => {
+  const id = await startSession();
+  const msgCount = sessions.get(id).messages.length;
+  ai.reply = ['  '];
+  const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'hi' }));
+  assert.equal(evs.at(-1).type, 'error');
+  assert.equal(evs.at(-1).status, 502);
+  assert.equal(sessions.get(id).messages.length, msgCount);
+});
+
+test('TTS failure still completes with text and no audio', async () => {
   const id = await startSession();
   ai.speak = async () => {
     throw new Error('tts down');
   };
-  const res = await postAudio(id);
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.coachText, 'Coach reply');
-  assert.equal(body.audio, null);
+  const evs = await events(await postAudio(id));
+  assert.equal(ofType(evs, 'audio').length, 0);
+  assert.equal(evs.at(-1).coachText, COACH_TEXT);
 });
 
-test('end sends END_INSTRUCTION and returns feedback', async () => {
+test('audio clips arrive in sentence order even when TTS finishes out of order', async () => {
   const id = await startSession();
-  const res = await postJson('/api/end', { sessionId: id });
-  assert.equal(res.status, 200);
-  assert.equal((await res.json()).coachText, 'Coach reply');
-  const last = ai.chatCalls.at(-1).at(-1);
-  assert.deepEqual(last, { role: 'user', content: END_INSTRUCTION });
+  ai.speak = (text) => new Promise((r) => setTimeout(() => r(`MP3:${text}`), text.startsWith('Good') ? 40 : 5));
+  const evs = await events(await postJson('/api/text-turn', { sessionId: id, text: 'hi' }));
+  assert.deepEqual(ofType(evs, 'audio').map((e) => e.data), ['MP3:Good start.', 'MP3:Now, how would you scale it?']);
 });
 
-test('empty LLM reply is 502 and history is rolled back', async () => {
+test('first audio is sent before the LLM finishes', async () => {
   const id = await startSession();
-  const msgCount = sessions.get(id).messages.length;
-  ai.chat = async () => '   ';
+  let releaseRest;
+  const gate = new Promise((r) => (releaseRest = r));
+  ai.chatStream = async function* () {
+    yield 'First sentence. ';
+    await gate;
+    yield 'Second sentence.';
+  };
   const res = await postJson('/api/text-turn', { sessionId: id, text: 'hi' });
-  assert.equal(res.status, 502);
-  assert.equal(sessions.get(id).messages.length, msgCount);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let seen = '';
+  while (!seen.includes('"type":"audio"')) {
+    const { value, done } = await reader.read();
+    assert.ok(!done, 'stream ended before any audio arrived');
+    seen += decoder.decode(value, { stream: true });
+  }
+  assert.ok(!seen.includes('"type":"done"'));
+  releaseRest();
+  while (!(await reader.read()).done);
 });
 
-test('end returns a scorecard after at least one answer', async () => {
+test('end streams the summary then a done event with the scorecard', async () => {
   const id = await startSession();
-  await postJson('/api/text-turn', { sessionId: id, text: 'my answer' });
-  const res = await postJson('/api/end', { sessionId: id });
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.coachText, 'Coach reply');
-  assert.equal(body.scorecard.rubric.length, 4);
-  assert.equal(body.scorecard.overall, 4);
-  assert.equal(body.scorecardNote, null);
+  await events(await postJson('/api/text-turn', { sessionId: id, text: 'my answer' }));
+  const evs = await events(await postJson('/api/end', { sessionId: id }));
+  const last = evs.at(-1);
+  assert.equal(last.type, 'done');
+  assert.equal(last.coachText, COACH_TEXT);
+  assert.equal(last.scorecard.rubric.length, 4);
+  assert.equal(last.scorecard.overall, 4);
+  assert.equal(last.scorecardNote, null);
+  assert.deepEqual(ai.chatCalls.at(-1).at(-1), { role: 'user', content: END_INSTRUCTION });
   const msgs = sessions.get(id).messages;
   assert.deepEqual(msgs.slice(-2), [
     { role: 'user', content: END_INSTRUCTION },
-    { role: 'assistant', content: 'Coach reply' },
+    { role: 'assistant', content: COACH_TEXT },
   ]);
   assert.ok(msgs.every((m) => !m.content.includes('strict grader')));
 });
 
 test('end with no answers skips scoring', async () => {
   const id = await startSession();
-  const body = await (await postJson('/api/end', { sessionId: id })).json();
-  assert.equal(body.scorecard, null);
-  assert.equal(body.scorecardNote, 'Answer at least one question to get a scorecard.');
+  const last = (await events(await postJson('/api/end', { sessionId: id }))).at(-1);
+  assert.equal(last.scorecard, null);
+  assert.equal(last.scorecardNote, 'Answer at least one question to get a scorecard.');
   assert.equal(ai.scoreCalls, 0);
 });
 
-test('scoring failure or bad JSON still returns the summary', async () => {
+test('scoring failure or bad JSON still completes the summary', async () => {
   for (const reply of [new Error('scoring down'), 'not json']) {
     const id = await startSession();
-    await postJson('/api/text-turn', { sessionId: id, text: 'my answer' });
+    await events(await postJson('/api/text-turn', { sessionId: id, text: 'my answer' }));
     ai.scoreReply = reply;
-    const res = await postJson('/api/end', { sessionId: id });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.coachText, 'Coach reply');
-    assert.equal(body.scorecard, null);
-    assert.equal(body.scorecardNote, 'Scorecard unavailable this time.');
+    const last = (await events(await postJson('/api/end', { sessionId: id }))).at(-1);
+    assert.equal(last.coachText, COACH_TEXT);
+    assert.equal(last.scorecard, null);
+    assert.equal(last.scorecardNote, 'Scorecard unavailable this time.');
   }
 });
 
-test('summary failure on end is 502 and history is rolled back', async () => {
+test('summary failure on end emits an error event and rolls back history', async () => {
   const id = await startSession();
-  await postJson('/api/text-turn', { sessionId: id, text: 'my answer' });
+  await events(await postJson('/api/text-turn', { sessionId: id, text: 'my answer' }));
   const msgCount = sessions.get(id).messages.length;
-  const stub = ai.chat;
-  ai.chat = async (messages) => {
-    if (messages[0].content.includes('strict grader')) return stub(messages);
+  ai.chatStream = async function* () {
     throw new Error('summary boom');
   };
-  const res = await postJson('/api/end', { sessionId: id });
-  assert.equal(res.status, 502);
+  const evs = await events(await postJson('/api/end', { sessionId: id }));
+  assert.equal(evs.at(-1).type, 'error');
+  assert.equal(evs.at(-1).status, 502);
   assert.equal(sessions.get(id).messages.length, msgCount);
 });
 
-test('a stalled scoring call times out and the summary still returns', async () => {
-  const stalledAi = { ...ai, chat: async (messages) => (messages[0].content.includes('strict grader') ? new Promise(() => {}) : 'Coach reply') };
-  const store = createSessionStore();
-  const app = createApp({ ai: stalledAi, sessions: store, scoringTimeoutMs: 50 });
-  const srv = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+test('a stalled scoring call times out and the summary still completes', async () => {
+  const stalled = fakeAi();
+  stalled.chat = () => new Promise(() => {});
+  const { srv, url } = await listen(createApp({ ai: stalled, sessions: createSessionStore(), scoringTimeoutMs: 50 }));
   try {
-    const url = `http://127.0.0.1:${srv.address().port}`;
-    const post = (p, b) => fetch(url + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) }).then((r) => r.json());
-    const { sessionId } = await post('/api/session', { topics: ['Graphs'], level: 'junior' });
-    await post('/api/text-turn', { sessionId, text: 'answer' });
-    const body = await post('/api/end', { sessionId });
-    assert.equal(body.coachText, 'Coach reply');
-    assert.equal(body.scorecard, null);
-    assert.equal(body.scorecardNote, 'Scorecard unavailable this time.');
+    const id = await startSession(url);
+    await events(await postJson('/api/text-turn', { sessionId: id, text: 'answer' }, url));
+    const last = (await events(await postJson('/api/end', { sessionId: id }, url))).at(-1);
+    assert.equal(last.coachText, COACH_TEXT);
+    assert.equal(last.scorecard, null);
+    assert.equal(last.scorecardNote, 'Scorecard unavailable this time.');
   } finally {
     await new Promise((r) => srv.close(r));
   }

@@ -3,10 +3,12 @@ import { fileURLToPath } from 'node:url';
 import { END_INSTRUCTION, KICKOFF_MESSAGE, toSpeech } from './coach.js';
 import { createSessionStore } from './sessions.js';
 import { buildScoringMessages, parseScorecard } from './scorecard.js';
+import { createSentenceSplitter } from './sentences.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
-const NOT_FOUND = "Session not found — start a new interview.";
+const NOT_FOUND = 'Session not found — start a new interview.';
 const EMPTY_TRANSCRIPT = "Didn't catch that — try again.";
+const EMPTY_REPLY = 'The coach returned an empty reply — try again.';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -15,29 +17,58 @@ class HttpError extends Error {
   }
 }
 
+// Coach responses stream as newline-delimited JSON events:
+//   {type:'session', sessionId} | {type:'user', text}   (first, route-specific)
+//   {type:'text', delta}                               (coach text as generated)
+//   {type:'audio', data}                               (base64 MP3, one per sentence, in order)
+//   {type:'done', coachText, ...extras}                (terminal)
+//   {type:'error', status, error}                      (terminal)
+// Validation failures (400/404/422, STT errors) happen before the stream
+// starts and are returned as plain JSON with that status.
 export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutMs = 20000 }) {
   const app = express();
 
-  // Push the user message, get the coach reply, and synthesize speech.
+  // Stream the coach's reply to `userContent`: text deltas as they arrive and
+  // one MP3 clip per completed sentence. TTS for each sentence starts as soon
+  // as the sentence ends, and clips are emitted strictly in order.
   // On LLM failure the user message is rolled back so history stays consistent.
-  async function respond(session, userContent) {
+  async function streamReply(session, userContent, emit) {
     session.messages.push({ role: 'user', content: userContent });
-    let coachText;
+    const splitter = createSentenceSplitter();
+    let failed = false;
+    let audioChain = Promise.resolve();
+    const speakInOrder = (sentence) => {
+      const clip = Promise.resolve()
+        .then(() => ai.speak(toSpeech(sentence)))
+        .catch((err) => {
+          console.warn('TTS failed for a sentence, continuing:', err.message);
+          return null;
+        });
+      audioChain = audioChain
+        .then(() => clip)
+        .then((data) => {
+          if (data && !failed) emit({ type: 'audio', data });
+        });
+    };
+
+    let text = '';
     try {
-      coachText = (await ai.chat(session.messages))?.trim();
-      if (!coachText) throw new Error('The coach returned an empty reply — try again.');
+      for await (const delta of ai.chatStream(session.messages.slice())) {
+        text += delta;
+        emit({ type: 'text', delta });
+        splitter.push(delta).forEach(speakInOrder);
+      }
+      if (!text.trim()) throw new Error(EMPTY_REPLY);
     } catch (err) {
+      failed = true;
       session.messages.pop();
       throw new HttpError(502, err.message);
     }
+    splitter.flush().forEach(speakInOrder);
+    const coachText = text.trim();
     session.messages.push({ role: 'assistant', content: coachText });
-    let audio = null;
-    try {
-      audio = await ai.speak(toSpeech(coachText));
-    } catch (err) {
-      console.warn('TTS failed, continuing with text only:', err.message);
-    }
-    return { coachText, audio: audio ?? null };
+    await audioChain;
+    return coachText;
   }
 
   function requireSession(id) {
@@ -46,34 +77,62 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
     return session;
   }
 
-  const handle = (fn) => async (req, res) => {
+  // `prepare` validates the request and may throw an HttpError, which is sent
+  // as plain JSON. It returns `run(emit)`, whose result becomes the done event.
+  const streamed = (prepare) => async (req, res) => {
+    let run;
     try {
-      res.json(await fn(req));
+      run = await prepare(req);
     } catch (err) {
       const status = err.status ?? 500;
       if (status >= 500) console.error(err);
       res.status(status).json({ error: err.message });
+      return;
     }
+    res.status(200);
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.flushHeaders();
+    const emit = (event) => {
+      if (!res.writableEnded && !res.destroyed) res.write(`${JSON.stringify(event)}\n`);
+    };
+    try {
+      emit({ type: 'done', ...(await run(emit)) });
+    } catch (err) {
+      const status = err.status ?? 500;
+      if (status >= 500) console.error(err.message);
+      emit({ type: 'error', status, error: err.message });
+    } finally {
+      res.end();
+    }
+  };
+
+  const turn = (session, userText) => async (emit) => {
+    emit({ type: 'user', text: userText });
+    return { coachText: await streamReply(session, userText, emit) };
   };
 
   app.post(
     '/api/session',
     express.json(),
-    handle(async (req) => {
+    streamed(async (req) => {
       const { topics, level } = req.body ?? {};
       const cleanTopics = Array.isArray(topics)
         ? topics.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim())
         : [];
       if (cleanTopics.length === 0) throw new HttpError(400, 'Pick at least one topic.');
       const session = sessions.create({ topics: cleanTopics, level: level === 'mid' ? 'mid' : 'junior' });
-      return { sessionId: session.id, ...(await respond(session, KICKOFF_MESSAGE)) };
+      return async (emit) => {
+        emit({ type: 'session', sessionId: session.id });
+        return { coachText: await streamReply(session, KICKOFF_MESSAGE, emit) };
+      };
     }),
   );
 
   app.post(
     '/api/turn',
     express.raw({ type: '*/*', limit: '15mb' }),
-    handle(async (req) => {
+    streamed(async (req) => {
       const session = requireSession(req.query.sessionId);
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) throw new HttpError(422, EMPTY_TRANSCRIPT);
       let userText;
@@ -83,47 +142,51 @@ export function createApp({ ai, sessions = createSessionStore(), scoringTimeoutM
         throw new HttpError(502, err.message);
       }
       if (!userText?.trim()) throw new HttpError(422, EMPTY_TRANSCRIPT);
-      return { userText, ...(await respond(session, userText)) };
+      return turn(session, userText);
     }),
   );
 
   app.post(
     '/api/text-turn',
     express.json(),
-    handle(async (req) => {
+    streamed(async (req) => {
       const { sessionId, text } = req.body ?? {};
       const session = requireSession(sessionId);
       const userText = typeof text === 'string' ? text.trim() : '';
       if (!userText) throw new HttpError(400, 'Type an answer first.');
-      return { userText, ...(await respond(session, userText)) };
+      return turn(session, userText);
     }),
   );
 
   app.post(
     '/api/end',
     express.json(),
-    handle(async (req) => {
+    streamed(async (req) => {
       const session = requireSession(req.body?.sessionId);
-      // Build before respond() pushes END_INSTRUCTION into history.
-      const scoringMessages = buildScoringMessages(session);
-      const summary = respond(session, END_INSTRUCTION);
-      const scoring = scoringMessages
-        ? ai.chat(scoringMessages).then(
-            (text) => parseScorecard(text, session.topics),
-            (err) => {
-              console.warn('Scorecard failed:', err.message);
-              return null;
-            },
-          )
-        : Promise.resolve(null);
-      const [reply, scorecard] = await Promise.all([summary, withTimeout(scoring, scoringTimeoutMs)]);
-      if (scoringMessages && !scorecard) console.warn('Scorecard unavailable: could not parse model reply.');
-      const scorecardNote = scorecard
-        ? null
-        : scoringMessages
-          ? 'Scorecard unavailable this time.'
-          : 'Answer at least one question to get a scorecard.';
-      return { ...reply, scorecard, scorecardNote };
+      return async (emit) => {
+        // Build before streamReply() pushes END_INSTRUCTION into history.
+        const scoringMessages = buildScoringMessages(session);
+        const scoring = scoringMessages
+          ? ai.chat(scoringMessages).then(
+              (text) => parseScorecard(text, session.topics),
+              (err) => {
+                console.warn('Scorecard failed:', err.message);
+                return null;
+              },
+            )
+          : Promise.resolve(null);
+        const [coachText, scorecard] = await Promise.all([
+          streamReply(session, END_INSTRUCTION, emit),
+          withTimeout(scoring, scoringTimeoutMs),
+        ]);
+        if (scoringMessages && !scorecard) console.warn('Scorecard unavailable: could not parse model reply.');
+        const scorecardNote = scorecard
+          ? null
+          : scoringMessages
+            ? 'Scorecard unavailable this time.'
+            : 'Answer at least one question to get a scorecard.';
+        return { coachText, scorecard, scorecardNote };
+      };
     }),
   );
 
